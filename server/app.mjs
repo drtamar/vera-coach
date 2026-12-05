@@ -18,6 +18,7 @@ import { readFile, mkdir } from 'node:fs/promises';
 import { extname, normalize, join, sep } from 'node:path';
 import { createHash, createHmac, randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
+import { adapterFor, priceFor, costOf } from './providers.mjs';
 
 const scrypt = promisify(scryptCb);
 const ROOT = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
@@ -76,7 +77,25 @@ export async function openStore(dataDir) {
   const get = db.prepare('SELECT value, version, updated FROM kv WHERE user = ? AND key = ?');
   const insert = db.prepare('INSERT INTO kv (user, key, value, version, updated) VALUES (?, ?, ?, 1, ?)');
   const update = db.prepare('UPDATE kv SET value = ?, version = version + 1, updated = ? WHERE user = ? AND key = ? AND version = ?');
+  db.exec(`CREATE TABLE IF NOT EXISTS usage (
+    at INTEGER NOT NULL, month TEXT NOT NULL, task TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
+    input INTEGER NOT NULL, output INTEGER NOT NULL, cost REAL)`);
+  const addUsage = db.prepare('INSERT INTO usage (at, month, task, provider, model, input, output, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  const monthRows = db.prepare(`SELECT task, provider, model, SUM(input) AS input, SUM(output) AS output,
+    SUM(cost) AS cost, SUM(CASE WHEN cost IS NULL THEN input + output ELSE 0 END) AS unpriced, COUNT(*) AS calls
+    FROM usage WHERE month = ? GROUP BY task, provider, model`);
   return {
+    /** One AI call: tokens always, cost when the model's price is known. */
+    recordUsage({ at = Date.now(), task, provider, model, input, output, cost }) {
+      addUsage.run(at, new Date(at).toISOString().slice(0, 7), task, provider, model, input | 0, output | 0, cost ?? null);
+    },
+    month(at = Date.now()) {
+      const rows = monthRows.all(new Date(at).toISOString().slice(0, 7));
+      const sum = k => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
+      return { month: new Date(at).toISOString().slice(0, 7), cost: sum('cost'), tokens: sum('input') + sum('output'),
+               unpricedTokens: sum('unpriced'), calls: sum('calls'),
+               rows: rows.map(r => ({ ...r, input: Number(r.input), output: Number(r.output), cost: r.cost === null ? null : Number(r.cost), unpriced: Number(r.unpriced), calls: Number(r.calls) })) };
+    },
     read(user, key) {
       const row = get.get(user, key);
       return row ? { value: JSON.parse(row.value), version: row.version, updated: row.updated } : { value: null, version: 0, updated: null };
@@ -185,6 +204,20 @@ document.getElementById('f').addEventListener('submit', async e => {
 /* ---------------- the server ---------------- */
 
 const MAX_BODY = 2 * 1024 * 1024;
+const MAX_PROMPT_CHARS = 200_000;
+const DEFAULT_CAP_USD = 25;
+const AI_TASKS = ['chat', 'review', 'generate', 'research'];
+/** The error codes the studio already knows how to explain. */
+function codeFor(err) {
+  switch (err?.name) {
+    case 'LLMRefused': return 'refused';
+    case 'LLMUnavailable': return 'unavailable';
+    case 'LLMRateLimited': return 'rate_limited';
+    case 'LLMMalformed': return 'empty_completion';
+    case 'AbortError': return 'cancelled';
+    default: return 'upstream';
+  }
+}
 const readBody = (req) => new Promise((resolve, reject) => {
   let size = 0; const chunks = [];
   req.on('data', c => { size += c.length; if (size > MAX_BODY) { reject(Object.assign(new Error('too large'), { status: 413 })); req.destroy(); } else chunks.push(c); });
@@ -195,6 +228,7 @@ const readBody = (req) => new Promise((resolve, reject) => {
 export async function createApp({
   passwordHash, sessionSecret, user = 'me', dataDir, secureCookies = true, trustProxy = false,
   loginLimit = { attempts: 5, windowMs: 10 * 60 * 1000 }, now = () => Date.now(),
+  env = process.env, aiFor = (task) => adapterFor(task, env),
 }) {
   if (!passwordHash || !String(passwordHash).startsWith('scrypt$')) throw new Error('VERA_PASSWORD_HASH is missing. Run: node bin/set-password.mjs');
   if (!sessionSecret || String(sessionSecret).length < 32) throw new Error('VERA_SESSION_SECRET must be at least 32 characters. Generate one with: openssl rand -hex 32');
@@ -282,6 +316,22 @@ export async function createApp({
       return send(res, 405, { error: 'method' });
     }
 
+    if (path === '/api/ai/status') {
+      const tasks = {};
+      for (const task of AI_TASKS) {
+        const r = aiFor(task);
+        tasks[task] = r.adapter ? { provider: r.adapter.name, model: r.adapter.model } : { error: r.error };
+      }
+      return send(res, 200, { tasks, month: store.month(now()), cap: budget() });
+    }
+
+    if (path === '/api/ai/complete') {
+      if (req.method !== 'POST' || !fromApp(req)) return send(res, 400, { error: 'bad request' });
+      let body;
+      try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, e.status || 400, { error: 'bad request' }); }
+      return completeAI(req, res, body);
+    }
+
     if (path.startsWith('/api/')) return send(res, 404, { error: 'not found' });
 
     if (req.method !== 'GET' && req.method !== 'HEAD') return send(res, 405, 'method not allowed', { 'content-type': 'text/plain' });
@@ -294,6 +344,55 @@ export async function createApp({
     const type = TYPES[extname(full)];
     const extra = type.startsWith('text/html') ? securityHeaders({ scriptHashes: inlineScriptHashes(file.toString('utf8')) }) : {};
     return send(res, 200, file, { 'content-type': type, ...extra });
+  }
+
+  /* ---------- AI: the coach's chat and reviews, through whichever provider is configured ---------- */
+
+  const budget = () => ({
+    usd: env.VERA_MONTHLY_CAP_USD === undefined ? DEFAULT_CAP_USD : Number(env.VERA_MONTHLY_CAP_USD),
+    tokens: env.VERA_MONTHLY_TOKEN_CAP ? Number(env.VERA_MONTHLY_TOKEN_CAP) : null,
+  });
+  /** Over the cap? Checked before every call, so a month can overshoot by one call at most. */
+  function overBudget() {
+    const m = store.month(now()), cap = budget();
+    if (Number.isFinite(cap.usd) && cap.usd > 0 && m.cost >= cap.usd) return `This month's AI spend ($${m.cost.toFixed(2)}) reached the cap of $${cap.usd}. Raise VERA_MONTHLY_CAP_USD to continue.`;
+    if (cap.tokens && m.tokens >= cap.tokens) return `This month's AI use (${m.tokens} tokens) reached the cap of ${cap.tokens}. Raise VERA_MONTHLY_TOKEN_CAP to continue.`;
+    return null;
+  }
+
+  function toMessages(input) {
+    if (typeof input === 'string') return [{ role: 'user', content: input }];
+    if (Array.isArray(input) && input.length <= 80) return input.map(m => ({ role: m?.role, content: m?.content }));
+    return null;
+  }
+
+  async function completeAI(req, res, body) {
+    const task = body?.task;
+    if (!['chat', 'review'].includes(task)) return send(res, 400, { error: 'task must be chat or review' });
+    const messages = toMessages(body.input);
+    if (!messages) return send(res, 400, { error: 'input must be a string or a list of messages' });
+    const chars = messages.reduce((a, m) => a + (typeof m.content === 'string' ? m.content.length : 0), 0);
+    if (chars > MAX_PROMPT_CHARS) return send(res, 413, { code: 'prompt_too_large', error: 'That conversation got too long.' });
+    const over = overBudget();
+    if (over) return send(res, 402, { code: 'over_budget', error: over });
+    const { adapter, error } = aiFor(task);
+    if (!adapter) return send(res, 503, { code: 'unavailable', error });
+
+    // Streamed as server-sent events: {delta} as text arrives, then {done} or {error}.
+    res.writeHead(200, { ...securityHeaders(), 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+    const event = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+    const ctl = new AbortController();
+    res.on('close', () => { if (!res.writableFinished) ctl.abort(); });
+    try {
+      const out = await adapter.chat({ messages, onText: delta => event({ delta }), signal: ctl.signal });
+      const price = priceFor(adapter.name, out.model, env);
+      const cost = costOf(out.usage, price);
+      store.recordUsage({ at: now(), task, provider: adapter.name, model: out.model, input: out.usage.input, output: out.usage.output, cost });
+      event({ done: true, provider: adapter.name, model: out.model, usage: out.usage, cost });
+    } catch (err) {
+      event({ error: codeFor(err), message: String(err?.message || err).slice(0, 300) });
+    }
+    res.end();
   }
 
   const server = http.createServer((req, res) => {

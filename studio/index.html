@@ -315,20 +315,72 @@ let sample = null, sampleDead = false;
    suspends, so the catch and everything after it run synchronously — before any
    of the DOM below exists. Resolving early left the Send button enabled and
    silent. */
+/* On your own server the AI is whichever provider the server is configured with,
+   per task; in a claude.ai artifact it is Claude through the `sample` capability. */
+let serverAI = null;                       // /api/ai/status when hosted
 async function detectCapability() {
-  try { sample = await claude.use('sample'); } catch { sample = null; }
   const tag = $('#capTag');
+  if (remote) {
+    try { serverAI = await (await fetch('/api/ai/status', { headers: { 'x-vera': '1' } })).json(); } catch { serverAI = null; }
+    const chatTask = serverAI?.tasks?.chat;
+    if (chatTask?.provider) {
+      sample = (input, opts) => serverSample('chat', input, opts);
+      tag.textContent = `AI: ${chatTask.provider}`; tag.title = `${chatTask.provider} · ${chatTask.model}`; tag.classList.remove('off');
+    } else {
+      markChatUnavailable('AI not connected', chatTask?.error);
+    }
+    return;
+  }
+  try { sample = await claude.use('sample'); } catch { sample = null; }
   if (sample) { tag.textContent = 'Claude connected'; tag.classList.remove('off'); }
   else { markChatUnavailable('Claude unavailable'); }
 }
-function markChatUnavailable(reason) {
+/** The server streams {delta}… then {done} or {error}; this keeps the `sample` contract:
+    onText gets the whole text so far, failures reject with {code, message, text}. */
+async function serverSample(task, input, { signal, onText } = {}) {
+  let res;
+  try {
+    res = await fetch('/api/ai/complete', { method: 'POST', signal,
+      headers: { 'content-type': 'application/json', 'x-vera': '1' }, body: JSON.stringify({ task, input }) });
+  } catch (e) {
+    throw { code: signal?.aborted ? 'cancelled' : 'upstream', message: String(e), text: '' };
+  }
+  if (res.status === 401) { location.href = '/login'; throw { code: 'session_expired', text: '' }; }
+  if (!res.ok) { const j = await res.json().catch(() => ({})); throw { code: j.code || 'upstream', message: j.error || `HTTP ${res.status}`, text: '' }; }
+  const reader = res.body.getReader(), dec = new TextDecoder();
+  let buf = '', text = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (!line.startsWith('data:')) continue;
+        const ev = JSON.parse(line.slice(5));
+        if (ev.delta) { text += ev.delta; onText?.({ text, delta: ev.delta }); }
+        if (ev.error) throw { code: ev.error, message: ev.message, text };
+        if (ev.done) return { text, truncated: false, model: ev.model, cost: ev.cost };
+      }
+    }
+  } catch (e) {
+    if (e?.code) throw e;
+    throw { code: signal?.aborted ? 'cancelled' : 'upstream', message: String(e), text };
+  }
+  throw { code: 'upstream', message: 'The answer was cut off.', text };
+}
+/** One door for both: the server when hosted, the claude.ai capability otherwise. */
+const ai = (task, input, opts) => serverAI ? serverSample(task, input, opts) : sample(input, opts);
+function markChatUnavailable(reason, detail = '') {
   sampleDead = true;
   $('#capTag').textContent = reason || 'Claude unavailable';
+  if (detail) $('#capTag').title = detail;
   $('#capTag').classList.add('off');
   const s = $('#sendBtn'); if (s) { s.disabled = true; }
   const c = $('#chat');
   if (c && !c.querySelector('.deadnote')) {
-    c.append(frag(`<div class="msg sys deadnote">Chat needs Claude, which this view cannot reach. Everything else still works — you can write your script by hand below.</div>`));
+    c.append(frag(`<div class="msg sys deadnote">Chat needs an AI, which this view cannot reach${detail ? ` (${esc(detail)})` : ''}. Everything else still works — you can write your script by hand below.</div>`));
   }
 }
 const ERR_COPY = {
@@ -337,7 +389,10 @@ const ERR_COPY = {
   not_declared:'This page no longer declares Claude access.',
   rate_limited:'Too many requests just now. Give it a minute and try again.',
   session_expired:'Your session expired — sign in again.',
-  refused:'Claude declined that one. Try rephrasing.',
+  refused:'The AI declined that one. Try rephrasing.',
+  over_budget:'This month\'s AI budget is used up. Raise VERA_MONTHLY_CAP_USD on the server to continue.',
+  unavailable:'No AI is connected for this on the server.',
+  upstream:'The AI service did not answer. Try again in a moment.',
   empty_completion:'Nothing came back. Ask for less at a time.',
   prompt_too_large:'That conversation got too long. Start a fresh one.',
   cancelled:'',
@@ -418,7 +473,7 @@ async function send(text) {
   // keep the instructions turn, drop the oldest exchanges as it grows
   const recent = state.turns.slice(-16);
   try {
-    const { text: reply } = await sample(
+    const { text: reply } = await ai('chat',
       [{ role:'user', content: rules() }, ...recent],
       { cache:false, signal: ctl.signal, onText: ({ text }) => { out.textContent = text; chat.scrollTop = chat.scrollHeight; } }
     );
@@ -664,7 +719,8 @@ $('#clearTakes').onclick = () => { state.takes = []; save(state); renderTakes();
 renderTakes();
 
 async function coachOn(t, r, w, hedges, spoken, cues = [], where = null) {
-  if (!sample || sampleDead) return;
+  // hosted: reviews have their own provider, independent of chat
+  if (serverAI ? !serverAI.tasks?.review?.provider : (!sample || sampleDead)) return;
   const card = where?.card || $('#feedbackCard'), out = where?.out || $('#feedback');
   card.hidden = false; out.textContent = 'Watching that back…';
   const prompt = reviewPrompt({
@@ -673,7 +729,7 @@ async function coachOn(t, r, w, hedges, spoken, cues = [], where = null) {
     transcript: spoken, cues: cues.map(c => c.id),
   });
   try {
-    const { text } = await sample(prompt, { cache:false, onText: ({ text }) => { out.textContent = text; } });
+    const { text } = await ai('review', prompt, { cache:false, onText: ({ text }) => { out.textContent = text; } });
     out.textContent = text;
     wireSpeakers();
   } catch (e) {

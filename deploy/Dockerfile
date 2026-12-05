@@ -1,4 +1,4 @@
-# VERA server. No npm dependencies at runtime: Node's own http, crypto and sqlite.
+# VERA server: Node's own http, crypto and sqlite, plus the Claude SDK for the Claude provider.
 FROM node:22-slim
 
 WORKDIR /app
@@ -7,8 +7,12 @@ ENV NODE_ENV=production \
     VERA_DATA_DIR=/data \
     VERA_TRUST_PROXY=1
 
+# the Claude SDK (an optional dependency); dev tools like the test browser are left out
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force \
+ && node -e "import('@anthropic-ai/sdk').catch(() => { console.error('The Claude SDK did not install (npm skips optional packages it cannot download). Check the server can reach registry.npmjs.org.'); process.exit(1); })"
+
 # only what the server runs and serves — never tests, data or local settings
-COPY package.json ./
 COPY server ./server
 COPY app ./app
 COPY registry ./registry

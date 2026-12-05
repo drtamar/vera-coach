@@ -148,6 +148,7 @@ export async function generateDrill({
   client = null,
   model = DEFAULT_MODEL,
   platform = 'anthropic',
+  provider = null,          // any adapter from server/providers.mjs; without one, Claude via the SDK
   now = () => Date.now(),
 }) {
   const metrics = Object.keys(registry.metrics);
@@ -171,10 +172,10 @@ export async function generateDrill({
   const user = buildPrompt({ metric, registryMetrics: registry.metrics, tried, telemetry });
 
   const attempt = async extraInstruction => {
-    const { data, usage, model: served } = await withRetry(() => askForJSON({
-      client, schema, system, model, platform,
-      user: extraInstruction ? `${user}\n\nYour previous attempt was rejected:\n${extraInstruction}\nFix it and return the whole drill again.` : user,
-    }));
+    const prompt = extraInstruction ? `${user}\n\nYour previous attempt was rejected:\n${extraInstruction}\nFix it and return the whole drill again.` : user;
+    const { data, usage, model: served } = await withRetry(() => provider
+      ? provider.json({ system, user: prompt, schema, name: 'drill' })
+      : askForJSON({ client, schema, system, model, platform, user: prompt }));
     return { data, usage, served };
   };
 

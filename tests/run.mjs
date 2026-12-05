@@ -9,6 +9,7 @@ const suites = [
   { file: 'live.test.mjs',    name: 'live coaching' },
   { file: 'session.test.mjs', name: 'drill sessions' },
   { file: 'app.test.mjs',     name: 'your own server' },
+  { file: 'providers.test.mjs', name: 'AI providers (one contract, five adapters)' },
   { file: 'transfer.test.mjs', name: 'result codes (backup export)' },
   { file: 'protocols.test.mjs', name: 'drill protocols' },
   { file: 'voice.test.mjs',   name: 'voice + personas' },

@@ -153,6 +153,69 @@ let cookie;
   await new Promise(r => direct.close(r));
 }
 
+/* ---------- the AI endpoints, against a fake provider ---------- */
+{
+  let behaviour = () => ({ deltas: ['Cut ', 'the background.'], usage: { input: 1000, output: 500 }, model: 'claude-opus-5-5' });
+  const fake = (name) => ({ name, model: 'claude-opus-5-5', async chat({ messages, onText, signal }) {
+    const b = behaviour(messages);
+    if (b.throw) throw b.throw;
+    for (const d of b.deltas) { if (signal?.aborted) throw Object.assign(new Error('x'), { name: 'AbortError' }); onText(d); }
+    return { text: b.deltas.join(''), usage: b.usage, model: b.model };
+  } });
+  const env = { VERA_MONTHLY_CAP_USD: '0.05' };
+  const aiFor = (task) => task === 'chat' || task === 'review' ? { adapter: fake('anthropic') } : { error: `No AI chosen for ${task}.` };
+  const aiApp = await createApp({ passwordHash: hash, sessionSecret: SECRET, dataDir: mkdtempSync(join(tmpdir(), 'vera-ai-')), secureCookies: false, env, aiFor });
+  await new Promise(r => aiApp.listen(0, '127.0.0.1', r));
+  const at = `http://127.0.0.1:${aiApp.address().port}`;
+  const c = 'vera_session=' + makeSession(SECRET, 'me');
+  const ask = (body, cookieHeader = c) => fetch(at + '/api/ai/complete', { method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-vera': '1', cookie: cookieHeader }, body: JSON.stringify(body) });
+  const events = async (r) => (await r.text()).split('\n\n').filter(Boolean).map(l => JSON.parse(l.replace(/^data: /, '')));
+
+  const st = await (await fetch(at + '/api/ai/status', { headers: { cookie: c } })).json();
+  t('ai: status names the provider per task', st.tasks.chat.provider === 'anthropic' && st.tasks.review.model === 'claude-opus-5-5');
+  t('ai: status explains an unconfigured task', /No AI chosen for research/.test(st.tasks.research.error));
+  t('ai: status shows the monthly cap', st.cap.usd === 0.05 && st.month.cost === 0);
+
+  const r1 = await ask({ task: 'chat', input: [{ role: 'user', content: 'Help me open the video.' }] });
+  const ev1 = await events(r1);
+  t('ai: the reply streams as events', /text\/event-stream/.test(r1.headers.get('content-type')) && ev1.filter(e => e.delta).map(e => e.delta).join('') === 'Cut the background.');
+  const done = ev1.find(e => e.done);
+  t('ai: the last event carries model, tokens and cost', done?.model === 'claude-opus-5-5' && done.usage.input === 1000 && Math.abs(done.cost - (1000 * 4 + 500 * 20) / 1e6) < 1e-12, JSON.stringify(done));
+  const st2 = await (await fetch(at + '/api/ai/status', { headers: { cookie: c } })).json();
+  t('ai: the call is recorded for the month', st2.month.calls === 1 && st2.month.tokens === 1500 && Math.abs(st2.month.cost - 0.014) < 1e-9, JSON.stringify(st2.month));
+
+  // a plain string is accepted as one user message
+  t('ai: a plain string is one user message', (await events(await ask({ task: 'review', input: 'Review this take.' }))).some(e => e.done));
+  // spend is now 0.028; one more call reaches 0.042, the next 0.056 — over the 0.05 cap
+  await events(await ask({ task: 'chat', input: 'again' }));
+  await events(await ask({ task: 'chat', input: 'again' }));
+  const capped = await ask({ task: 'chat', input: 'once more' });
+  const cj = await capped.json();
+  t('ai: over the monthly cap, calls stop with a reason', capped.status === 402 && cj.code === 'over_budget' && /VERA_MONTHLY_CAP_USD/.test(cj.error), JSON.stringify(cj));
+
+  t('ai: an unknown task is refused', (await ask({ task: 'research', input: 'x' })).status === 400);
+  t('ai: a non-message input is refused', (await ask({ task: 'chat', input: 42 })).status === 400);
+  t('ai: signed out, no AI', (await ask({ task: 'chat', input: 'x' }, 'vera_session=nope')).status === 401);
+  t('ai: without the app header, no AI (no cross-site spending)', (await fetch(at + '/api/ai/complete', { method: 'POST', headers: { 'content-type': 'application/json', cookie: c }, body: '{"task":"chat","input":"x"}' })).status === 400);
+  await new Promise(r => aiApp.close(r));
+
+  // a fresh app with room in the budget, for the failure paths
+  const aiApp2 = await createApp({ passwordHash: hash, sessionSecret: SECRET, dataDir: mkdtempSync(join(tmpdir(), 'vera-ai2-')), secureCookies: false, env: {}, aiFor });
+  await new Promise(r => aiApp2.listen(0, '127.0.0.1', r));
+  const at2 = `http://127.0.0.1:${aiApp2.address().port}`;
+  const ask2 = (body) => fetch(at2 + '/api/ai/complete', { method: 'POST', headers: { 'content-type': 'application/json', 'x-vera': '1', cookie: c }, body: JSON.stringify(body) });
+  t('ai: too long a conversation is refused before it costs anything', (await ask2({ task: 'chat', input: 'x'.repeat(200_001) })).status === 413);
+  behaviour = () => ({ throw: Object.assign(new Error('declined'), { name: 'LLMRefused' }) });
+  t('ai: a refusal arrives as the "refused" code the studio explains', (await events(await ask2({ task: 'chat', input: 'x' }))).some(e => e.error === 'refused'));
+  behaviour = () => ({ throw: Object.assign(new Error('bad key'), { name: 'LLMUnavailable' }) });
+  t('ai: a bad key arrives as "unavailable"', (await events(await ask2({ task: 'chat', input: 'x' }))).some(e => e.error === 'unavailable'));
+  const st3 = await (await fetch(at2 + '/api/ai/status', { headers: { cookie: c } })).json();
+  t('ai: failed calls are not billed', st3.month.calls === 0);
+  t('ai: the default cap is $25 a month', st3.cap.usd === 25);
+  await new Promise(r => aiApp2.close(r));
+}
+
 /* the store survives a restart */
 {
   await new Promise(r => server.close(r));

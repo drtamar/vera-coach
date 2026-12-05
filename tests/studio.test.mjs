@@ -174,7 +174,15 @@ async function runDrill(id, { drillS, modelWaitMs = 60000 }) {
   const { join } = await import('node:path');
   const dir = mkdtempSync(join(tmpdir(), 'vera-hosted-'));
   const PW = 'a long enough test password';
-  const app = await createApp({ passwordHash: await hashPassword(PW), sessionSecret: 's'.repeat(64), dataDir: dir, secureCookies: false });
+  // a fake AI on the server: the studio must not know or care which provider answers
+  const seenByAI = [];
+  const fakeAI = { name: 'openai', model: 'fake-model', async chat({ messages, onText }) {
+    seenByAI.push(messages);
+    for (const d of ['Lead ', 'with ', 'the result.']) { onText(d); await new Promise(r => setTimeout(r, 30)); }
+    return { text: 'Lead with the result.', usage: { input: 10, output: 5 }, model: 'fake-model' };
+  } };
+  const app = await createApp({ passwordHash: await hashPassword(PW), sessionSecret: 's'.repeat(64), dataDir: dir, secureCookies: false,
+                                env: {}, aiFor: task => (task === 'chat' || task === 'review') ? { adapter: fakeAI } : { error: 'not set' } });
   await new Promise(r => app.listen(0, '127.0.0.1', r));
   const site = `http://127.0.0.1:${app.address().port}`;
 
@@ -204,6 +212,16 @@ async function runDrill(id, { drillS, modelWaitMs = 60000 }) {
   await A.p.selectOption('#personaSel', other);
   await A.p.waitForFunction(() => /^saved$/.test(document.querySelector('#syncTag').textContent), null, { timeout: 10000 });
   t('hosted: a change is saved to the server', true);
+
+  // the coach's chat, answered by whatever AI the server is configured with
+  await A.p.waitForFunction(() => /^AI: /.test(document.querySelector('#capTag').textContent), null, { timeout: 10000 }).catch(() => {});
+  t('hosted: the header names the configured AI', (await A.p.textContent('#capTag')) === 'AI: openai', await A.p.textContent('#capTag'));
+  await A.p.fill('#box', 'A video about my first week of filming.');
+  await A.p.click('#sendBtn');
+  await A.p.waitForFunction(() => [...document.querySelectorAll('#chat .msg')].some(m => m.textContent === 'Lead with the result.'), null, { timeout: 10000 }).catch(() => {});
+  const bubbles = await A.p.$$eval('#chat .msg', ms => ms.map(m => m.textContent));
+  t('hosted: the coach answers through the server', bubbles.includes('Lead with the result.'), bubbles.slice(-3).join(' | '));
+  t('hosted: the coach saw the standing instructions and the message', seenByAI.length === 1 && seenByAI[0][0].role === 'user' && /script/.test(seenByAI[0][0].content) && seenByAI[0].at(-1).content === 'A video about my first week of filming.');
 
   const B = await signedInPage();                         // a second browser — another device
   t('hosted: progress follows you to another browser', await B.p.$eval('#personaSel', e => e.value) === other);

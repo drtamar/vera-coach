@@ -41,6 +41,28 @@ docker compose up -d --build
 Open `https://vera.yourdomain.com`. The first visit can take a minute while Caddy gets the
 certificate. Sign in, and you're in the studio.
 
+## Connecting an AI (optional)
+
+Measuring, scoring and every drill work with no AI. The coach's script chat and its
+reviews need one. In `.env`, choose a provider per job and add its key:
+
+```bash
+VERA_AI_DEFAULT=anthropic        # or openai, xai (Grok), gemini, local
+ANTHROPIC_API_KEY=...            # the key for whichever you chose
+```
+
+You can mix them — `VERA_AI_CHAT=gemini` and `VERA_AI_REVIEW=anthropic`, say — and compare
+on real sessions. Add `:model` to pick a model (`VERA_AI_REVIEW=openai:some-model`).
+
+**An open model on your own hardware:** run [Ollama](https://ollama.com) or vLLM, then
+`VERA_AI_DEFAULT=local`, `VERA_LOCAL_BASE_URL=http://<host>:11434/v1`, and
+`VERA_MODEL_LOCAL=<the model you pulled>`. No per-use fees; the quality is the model's.
+
+**Spending:** AI calls stop for the month at `VERA_MONTHLY_CAP_USD` (default $25). Claude's
+prices are built in; for other providers set `VERA_PRICE_<PROVIDER>="input,output"` (USD per
+million tokens, from their price page), or their use is counted in tokens only. Restart after
+changing `.env`: `docker compose up -d`. The header in the studio shows which AI is connected.
+
 ## Updating
 
 ```bash
