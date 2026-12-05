@@ -16,7 +16,9 @@
     "connect": "node bin/connect.mjs",
     "sandbox:build": "node sandbox/build-publish.mjs sandbox",
     "studio": "node sandbox/serve.mjs",
-    "studio:build": "node sandbox/build-publish.mjs studio"
+    "studio:build": "node sandbox/build-publish.mjs studio",
+    "start": "node --disable-warning=ExperimentalWarning server/app.mjs",
+    "password": "node bin/set-password.mjs"
   },
   "devDependencies": {
     "playwright": "^1.47.0"

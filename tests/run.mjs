@@ -8,7 +8,8 @@ const suites = [
   { file: 'tools.test.mjs',   name: 'tool schemas' },
   { file: 'live.test.mjs',    name: 'live coaching' },
   { file: 'session.test.mjs', name: 'drill sessions' },
-  { file: 'transfer.test.mjs', name: 'result codes (station → coach)' },
+  { file: 'app.test.mjs',     name: 'your own server' },
+  { file: 'transfer.test.mjs', name: 'result codes (backup export)' },
   { file: 'protocols.test.mjs', name: 'drill protocols' },
   { file: 'voice.test.mjs',   name: 'voice + personas' },
   { file: 'auth.test.mjs',    name: 'auth + platforms' },
@@ -17,7 +18,7 @@ const suites = [
   { file: 'integration.test.mjs', name: 'real SDK integration' },
   { file: 'sandbox.test.mjs', name: 'sandbox browser', needs: 'playwright' },
   { file: 'onramp.test.mjs',  name: 'on-ramp browser', needs: 'playwright' },
-  { file: 'studio.test.mjs',  name: 'studio browser (both frame policies)', needs: 'playwright' },
+  { file: 'studio.test.mjs',  name: 'studio browser (frame policies, hosted)', needs: 'playwright' },
 ];
 
 let failed = 0, skipped = 0;

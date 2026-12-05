@@ -146,3 +146,6 @@ vite.config.ts.timestamp-*
 .DS_Store
 dist-sandbox/
 dist-studio/
+
+# VERA server data (progress database)
+data/

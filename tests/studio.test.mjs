@@ -111,11 +111,8 @@ async function runDrill(id, { drillS, modelWaitMs = 60000 }) {
   return { verdict, notes, finalNote, errs, panels, code };
 }
 
-let stationCode = null;
 {
   const r = await runDrill('1.3', { drillS: 48 });
-  stationCode = r.code;
-  t('station 1.3: the verdict offers a code for the coach', /^VERA1\.[\w-]+\.[0-9a-f]{8}$/.test(r.code || ''), String(r.code).slice(0, 40));
   t('station 1.3: a full session runs with no page errors', r.errs.length === 0, r.errs.join(' | '));
   t('station 1.3: the verdict is reached', /Streak \d of 3/.test(r.verdict), r.verdict.slice(0, 200));
   t('station 1.3: speech onset is measured from the microphone', /speech_onset_latency_s\s*=\s*\d/.test(r.verdict), r.verdict);
@@ -169,44 +166,84 @@ let stationCode = null;
   }
   await ctx.close();
 }
-/* ---------- the coach: paste the station's code in ---------- */
+/* ---------- hosted on your own server: sign-in, progress on the server, strict policy ---------- */
 {
-  const ctx = await fb.newContext({ viewport: { width: 1100, height: 900 } });
-  const p = await ctx.newPage();
-  const errs = [];
-  p.on('pageerror', e => errs.push('pageerror: ' + e.message));
-  await p.addInitScript(() => {
-    const fake = { allowsFeature: f => !(f === 'microphone' || f === 'camera') };
-    Object.defineProperty(Document.prototype, 'permissionsPolicy', { get: () => fake, configurable: true });
-  });
-  await p.goto(PAGE, { waitUntil: 'networkidle' });
-  await p.click('[role="tab"][data-v="drills"]');
-  t('coach: the import box is shown where the frame forbids the mic', await p.isVisible('#importCard'));
-  const links = await p.$$eval('#drillList [data-station]', els => els.map(e => e.dataset.station + '|' + e.getAttribute('href')));
-  t('coach: each drill only the station can measure links there (11)', links.length === 11
-    && links.every(l => /^[\d.]+\|https:\/\/rawcdn\.githack\.com\/drtamar\/vera-coach\/[0-9a-f]{40}\/studio\/index\.html#drill=[\d.]+$/.test(l)), links.join(' '));
-  await p.fill('#importCode', 'VERA1.garbage.00000000');
-  await p.click('#importBtn');
-  t('coach: a damaged code is refused with a reason', /changed or cut short/.test(await p.textContent('#importOut')));
-  if (stationCode) {
-    await p.fill('#importCode', stationCode);
-    await p.click('#importBtn');
-    const out = await p.textContent('#importOut');
-    t('coach: the station\'s 1.3 result is imported and judged', /The Yap Protocol/.test(out) && /Streak 0 of 3/.test(out), out.slice(0, 200));
-    t('coach: the verdict matches the station — onset measured, words not', /speech_onset_latency_s\s*=\s*\d/.test(out) && /restarts\s*not measured/.test(out), out);
-    await p.fill('#importCode', stationCode);
-    await p.click('#importBtn');
-    t('coach: the same code a second time is refused', /Already imported/.test(await p.textContent('#importOut')));
-    await p.reload({ waitUntil: 'networkidle' });
-    await p.click('[role="tab"][data-v="drills"]');
-    await p.fill('#importCode', stationCode);
-    await p.click('#importBtn');
-    t('coach: and still refused after a reload', /Already imported/.test(await p.textContent('#importOut')));
+  const { createApp, hashPassword } = await import('../server/app.mjs');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'vera-hosted-'));
+  const PW = 'a long enough test password';
+  const app = await createApp({ passwordHash: await hashPassword(PW), sessionSecret: 's'.repeat(64), dataDir: dir, secureCookies: false });
+  await new Promise(r => app.listen(0, '127.0.0.1', r));
+  const site = `http://127.0.0.1:${app.address().port}`;
+
+  async function signedInPage() {
+    const ctx = await fb.newContext({ viewport: { width: 1100, height: 900 } });
+    await ctx.grantPermissions(['microphone', 'camera'], { origin: site });
+    const p = await ctx.newPage();
+    const errs = [], csp = [];
+    p.on('pageerror', e => errs.push('pageerror: ' + e.message));
+    p.on('console', m => { if (/Content Security Policy|violates/i.test(m.text())) csp.push(m.text().slice(0, 200)); });
+    await p.goto(site + '/', { waitUntil: 'networkidle' });
+    const atLogin = /\/login$/.test(p.url());
+    await p.fill('#pw', PW);
+    await p.click('button[type=submit]');
+    await p.waitForURL(/\/studio\/index\.html/);
+    await p.waitForFunction(() => document.querySelector('#syncTag') && !document.querySelector('#syncTag').hidden);
+    return { ctx, p, errs, csp, atLogin };
   }
-  t('coach: no page errors', errs.length === 0, errs.join(' | '));
-  await ctx.close();
+
+  const A = await signedInPage();
+  t('hosted: signed out, the site opens on the sign-in page', A.atLogin);
+  await A.p.waitForFunction(() => document.querySelector('#syncTag').textContent === 'saved', null, { timeout: 10000 }).catch(() => {});
+  t('hosted: after signing in, the studio says progress is on the server',
+    (await A.p.textContent('#syncTag')) === 'saved' && await A.p.isVisible('#signOut'), await A.p.textContent('#syncTag'));
+  const personas = await A.p.$$eval('#personaSel option', os => os.map(o => o.value));
+  const other = personas.find(v => v !== (personas[0])) || personas[0];
+  await A.p.selectOption('#personaSel', other);
+  await A.p.waitForFunction(() => /^saved$/.test(document.querySelector('#syncTag').textContent), null, { timeout: 10000 });
+  t('hosted: a change is saved to the server', true);
+
+  const B = await signedInPage();                         // a second browser — another device
+  t('hosted: progress follows you to another browser', await B.p.$eval('#personaSel', e => e.value) === other);
+
+  // A saves again; B is now behind, and its next save must not overwrite A's
+  await A.p.selectOption('#personaSel', personas[0]);
+  await A.p.waitForFunction(() => /^saved$/.test(document.querySelector('#syncTag').textContent), null, { timeout: 10000 });
+  await B.p.selectOption('#personaSel', other);
+  await B.p.waitForFunction(() => /changed elsewhere/.test(document.querySelector('#syncTag').textContent), null, { timeout: 10000 }).catch(() => {});
+  t('hosted: a tab that fell behind is stopped and told, not allowed to overwrite',
+    /changed elsewhere/.test(await B.p.textContent('#syncTag')) && /changed in another tab/.test(await B.p.textContent('body')));
+
+  // the camera and models under the server's strict content policy
+  await A.p.click('[role="tab"][data-v="drills"]');
+  await A.p.click('#drillList [data-run="1.1"]');
+  await A.p.click('#phaseBtn');
+  const t0 = Date.now(); let note = '';
+  while (Date.now() - t0 < 90000) {
+    if (await A.p.getAttribute('#runCard', 'data-live') === '1') break;
+    note = await A.p.textContent('#phaseNote');
+    if (/would not load|did not open/.test(note)) break;
+    await A.p.waitForTimeout(300);
+  }
+  if (/would not load/.test(note)) t('hosted: models unavailable from here, and the page says so', true);
+  else {
+    t('hosted: camera and models come up under the strict policy', await A.p.getAttribute('#runCard', 'data-live') === '1', note);
+    await A.p.waitForFunction(() => !document.querySelector('#phaseBtn').disabled, null, { timeout: 60000 });
+  }
+  t('hosted: no content-policy violations', A.csp.length === 0 && B.csp.length === 0, [...A.csp, ...B.csp].join(' | '));
+  t('hosted: no page errors', A.errs.length === 0 && B.errs.length === 0, [...A.errs, ...B.errs].join(' | '));
+
+  await A.p.click('#signOut');
+  await A.p.waitForURL(/\/login$/);
+  t('hosted: sign out returns to the sign-in page', true);
+  await A.ctx.close(); await B.ctx.close();
+  await new Promise(r => app.close(r));
+  rmSync(dir, { recursive: true, force: true });
 }
-/* ---------- the station opens straight onto a drill the coach linked ---------- */
+
+/* ---------- a #drill= link opens straight onto that drill ---------- */
 {
   const ctx = await fb.newContext(); await ctx.grantPermissions(['microphone', 'camera']);
   const p = await ctx.newPage();
