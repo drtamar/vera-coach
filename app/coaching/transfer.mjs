@@ -64,12 +64,14 @@ const numbersOnly = (vec) => {
  * Build a result code. `transcript` is included only when passed, and only the
  * words — a station that never offers the checkbox never sends any.
  */
-export function encodeResult({ kind, drill = null, at = Date.now(), pre = null, post, transcript = null, nonce = randomNonce() }) {
+export function encodeResult({ kind, drill = null, at = Date.now(), pre = null, post, judged = null, transcript = null, nonce = randomNonce() }) {
   if (!KINDS.has(kind)) throw new Error(`kind must be drill or take, got ${kind}`);
   if (kind === 'drill' && !drill) throw new Error('a drill result needs the drill id');
   const body = { v: 1, kind, at: Math.round(at), nonce, post: numbersOnly(post) };
   if (drill) body.drill = String(drill);
   if (pre) body.pre = numbersOnly(pre);
+  // what the verdict was judged on, when a drill's protocol adds to the after-take
+  if (judged) body.judged = numbersOnly(judged);
   if (typeof transcript === 'string' && transcript.trim()) body.transcript = transcript.trim().slice(0, MAX_TRANSCRIPT_CHARS);
   const payload = toB64url(JSON.stringify(body));
   return `${PREFIX}.${payload}.${checksum(payload)}`;
@@ -127,13 +129,14 @@ export function decodeResult(code, registry) {
   const dropped = [];
   const post = cleanVector(body.post, registry, 'post', dropped);
   const pre = body.pre ? cleanVector(body.pre, registry, 'pre', dropped) : null;
+  const judged = body.judged ? cleanVector(body.judged, registry, 'judged', dropped) : null;
   if (!Object.keys(post).length) return fail('The code carries no measurement VERA can use.');
   const transcript = typeof body.transcript === 'string' ? body.transcript.slice(0, MAX_TRANSCRIPT_CHARS) : null;
 
   return {
     ok: true,
     dropped,
-    result: { kind: body.kind, drill, drillId: drill?.id ?? null, at: body.at, nonce: body.nonce, pre, post, transcript },
+    result: { kind: body.kind, drill, drillId: drill?.id ?? null, at: body.at, nonce: body.nonce, pre, post, judged, transcript },
   };
 }
 

@@ -106,12 +106,16 @@ async function runDrill(id, { drillS, modelWaitMs = 60000 }) {
   }
   const verdict = await p.textContent('#verdict');
   const finalNote = await p.textContent('#phaseNote');
+  const code = await p.$eval('#verdict [data-code]', e => e.value).catch(() => null);
   await ctx.close();
-  return { verdict, notes, finalNote, errs, panels };
+  return { verdict, notes, finalNote, errs, panels, code };
 }
 
+let stationCode = null;
 {
-  const r = await runDrill('1.3', { drillS: 120 });
+  const r = await runDrill('1.3', { drillS: 48 });
+  stationCode = r.code;
+  t('station 1.3: the verdict offers a code for the coach', /^VERA1\.[\w-]+\.[0-9a-f]{8}$/.test(r.code || ''), String(r.code).slice(0, 40));
   t('station 1.3: a full session runs with no page errors', r.errs.length === 0, r.errs.join(' | '));
   t('station 1.3: the verdict is reached', /Streak \d of 3/.test(r.verdict), r.verdict.slice(0, 200));
   t('station 1.3: speech onset is measured from the microphone', /speech_onset_latency_s\s*=\s*\d/.test(r.verdict), r.verdict);
@@ -163,6 +167,52 @@ async function runDrill(id, { drillS, modelWaitMs = 60000 }) {
     t('station 1.1: the preview is gone once the phase ends', !(await p.isVisible('#camPreview')));
     t('station 1.1: no page errors', errs.length === 0, errs.join(' | '));
   }
+  await ctx.close();
+}
+/* ---------- the coach: paste the station's code in ---------- */
+{
+  const ctx = await fb.newContext({ viewport: { width: 1100, height: 900 } });
+  const p = await ctx.newPage();
+  const errs = [];
+  p.on('pageerror', e => errs.push('pageerror: ' + e.message));
+  await p.addInitScript(() => {
+    const fake = { allowsFeature: f => !(f === 'microphone' || f === 'camera') };
+    Object.defineProperty(Document.prototype, 'permissionsPolicy', { get: () => fake, configurable: true });
+  });
+  await p.goto(PAGE, { waitUntil: 'networkidle' });
+  await p.click('[role="tab"][data-v="drills"]');
+  t('coach: the import box is shown where the frame forbids the mic', await p.isVisible('#importCard'));
+  const links = await p.$$eval('#drillList [data-station]', els => els.map(e => e.dataset.station + '|' + e.getAttribute('href')));
+  t('coach: each drill only the station can measure links there (11)', links.length === 11
+    && links.every(l => /^[\d.]+\|https:\/\/drtamar\.github\.io\/vera-coach\/studio\/index\.html#drill=[\d.]+$/.test(l)), links.join(' '));
+  await p.fill('#importCode', 'VERA1.garbage.00000000');
+  await p.click('#importBtn');
+  t('coach: a damaged code is refused with a reason', /changed or cut short/.test(await p.textContent('#importOut')));
+  if (stationCode) {
+    await p.fill('#importCode', stationCode);
+    await p.click('#importBtn');
+    const out = await p.textContent('#importOut');
+    t('coach: the station\'s 1.3 result is imported and judged', /The Yap Protocol/.test(out) && /Streak 0 of 3/.test(out), out.slice(0, 200));
+    t('coach: the verdict matches the station — onset measured, words not', /speech_onset_latency_s\s*=\s*\d/.test(out) && /restarts\s*not measured/.test(out), out);
+    await p.fill('#importCode', stationCode);
+    await p.click('#importBtn');
+    t('coach: the same code a second time is refused', /Already imported/.test(await p.textContent('#importOut')));
+    await p.reload({ waitUntil: 'networkidle' });
+    await p.click('[role="tab"][data-v="drills"]');
+    await p.fill('#importCode', stationCode);
+    await p.click('#importBtn');
+    t('coach: and still refused after a reload', /Already imported/.test(await p.textContent('#importOut')));
+  }
+  t('coach: no page errors', errs.length === 0, errs.join(' | '));
+  await ctx.close();
+}
+/* ---------- the station opens straight onto a drill the coach linked ---------- */
+{
+  const ctx = await fb.newContext(); await ctx.grantPermissions(['microphone', 'camera']);
+  const p = await ctx.newPage();
+  await p.goto(PAGE + '#drill=3.2', { waitUntil: 'networkidle' });
+  t('station: #drill=3.2 opens that drill ready to run',
+    await p.isVisible('#runCard') && /Pasta-Sauce/.test(await p.textContent('#runName')));
   await ctx.close();
 }
 await fb.close(); stop();

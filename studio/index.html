@@ -166,6 +166,7 @@ import { PERSONAS, byId as personaById, compose, reviewPrompt, DEFAULT_ID } from
 import { meetsGraduation, REQUIRED_CONSECUTIVE } from '../app/scoring/score.mjs';
 import { SensingSession, AUDIO_METRICS as SENSED_AUDIO, VISION_METRICS as SENSED_VISION } from '../app/sensing/pipeline.mjs';
 import { protocolFor, judgedVector, PROTOCOL_METRICS } from '../app/coaching/protocols.mjs';
+import { encodeResult, decodeResult, rangeFor, alreadyImported, rememberImport } from '../app/coaching/transfer.mjs';
 
 const registry = await (await fetch('../registry/drills.json')).json();
 const prompts = await (await fetch('../registry/prompts.json')).json();
@@ -177,7 +178,7 @@ const frag = h => { const t = document.createElement('template'); t.innerHTML = 
 const KEY = 'vera.studio.v1';
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || {}; } catch { return {}; } };
 const save = s => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch {} };
-let state = Object.assign({ script:'', turns:[], takes:[], drills:{}, efficacy:{},
+let state = Object.assign({ script:'', turns:[], takes:[], drills:{}, efficacy:{}, imported:[],
                             persona: DEFAULT_ID, customPersona:'', voiceName:'', rate:1 }, load());
 const efficacy = new EfficacyModel(state.efficacy);
 const saveAll = () => { state.efficacy = efficacy.toJSON(); save(state); };
@@ -428,6 +429,7 @@ $('#v-practice').append(frag(`
   <div id="takeNote"></div>
   <div id="cueReport" hidden></div>
   <div class="stats" id="takeStats"></div>
+  <div id="takeExport"></div>
 </div>
 <div class="card" id="historyCard" hidden>
   <h2>Your takes</h2>
@@ -585,6 +587,8 @@ function endTake() {
 
   if (!tooShort) { state.takes.push({ at: Date.now(), score: r.score, wpm: t.wpm }); save(state); renderTakes(); }
   coachOn(t, r, w, hedges, spoken, cues);
+  $('#takeExport').innerHTML = '';
+  if (!MIC_FORBIDDEN && !tooShort) exportBlock($('#takeExport'), { kind: 'take', post: { ...t, hedge_density: hedges } }, spoken || null);
   take = null;
 }
 $('#startBtn').onclick = startTake;
@@ -607,9 +611,9 @@ function renderTakes() {
 $('#clearTakes').onclick = () => { state.takes = []; save(state); renderTakes(); };
 renderTakes();
 
-async function coachOn(t, r, w, hedges, spoken, cues = []) {
+async function coachOn(t, r, w, hedges, spoken, cues = [], where = null) {
   if (!sample || sampleDead) return;
-  const card = $('#feedbackCard'), out = $('#feedback');
+  const card = where?.card || $('#feedbackCard'), out = where?.out || $('#feedback');
   card.hidden = false; out.textContent = 'Watching that back…';
   const prompt = reviewPrompt({
     persona: state.persona, custom: state.customPersona,
@@ -633,6 +637,16 @@ $('#v-drills').append(frag(`
   <p class="sub">A session is three measured parts: a short baseline, the drill, then a second short take. The bracketing is not ceremony — a before-and-after pair inside one sitting is what lets day-to-day variance cancel instead of being credited to the drill. Graduation needs the benchmark held across ${REQUIRED_CONSECUTIVE} consecutive sessions.</p>
   <div id="stageBar" class="stats"></div>
   <div id="recommend" style="margin-top:12px"></div>
+</div>
+<div class="card" id="importCard" hidden>
+  <h2>Bring in a result</h2>
+  <p class="sub">The station measures with your camera and microphone; this page can't. Paste the code it gives you after a drill or a take. Only numbers cross over — and your words, if you ticked that box there. A code can be typed by hand, so it is a record of your practice, not proof of it.</p>
+  <textarea id="importCode" rows="3" placeholder="VERA1.…" aria-label="Result code from the station"
+            style="width:100%;font-family:var(--mono);font-size:12px;padding:8px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit"></textarea>
+  <div class="bar" style="margin-top:8px"><button class="btn go" id="importBtn">Import</button>
+    <a class="btn quiet" id="stationLink" target="_blank" rel="noopener">Open the station →</a></div>
+  <div id="importOut"></div>
+  <div id="importReview" style="white-space:pre-wrap;font-size:14px;margin-top:8px"></div>
 </div>
 <div class="card" id="runCard" hidden>
   <h2 id="runName"></h2>
@@ -682,6 +696,85 @@ const caps = () => ({ produced: !audioOk ? new Set()
   : new Set([...SENSED_AUDIO, ...PROTOCOL_METRICS, ...(visionOk ? SENSED_VISION : [])]) });
 const needsCamera = d => !!d?.telemetry_gated && Object.keys(d.graduation || {}).some(m => SENSED_VISION.has(m));
 
+/* The split. In claude.ai this page is the COACH: it cannot hear or see anyone,
+   so measuring happens on the STATION — this same page served anywhere else —
+   and the result comes back as a code. Only numbers cross, plus the words when
+   the speaker opts in. */
+const STATION_URL = 'https://drtamar.github.io/vera-coach/studio/index.html';
+const COACH_URL = 'https://claude.ai/artifact/SRFtFk7uJ5iVyjnD3oLCJ3';
+const STATION_CAPS = { produced: new Set([...SENSED_AUDIO, ...PROTOCOL_METRICS, ...SENSED_VISION]) };
+const forCoach = v => Object.fromEntries(Object.entries(v || {}).filter(([k, x]) => rangeFor(registry, k) && Number.isFinite(x)));
+const newNonce = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), b => b.toString(16).padStart(2, '0')).join('');
+
+/** Station: show the result as a code to carry to the coach. */
+function exportBlock(el, { kind, drill = null, pre = null, post, judged = null }, words = null) {
+  const nonce = newNonce();                  // one identity, whichever version gets pasted
+  const code = withWords => encodeResult({ kind, drill, pre: pre && forCoach(pre), post: forCoach(post),
+    judged: judged && forCoach(judged), transcript: withWords ? words : null, nonce });
+  el.insertAdjacentHTML('beforeend', `<div class="note" style="margin-top:10px" data-export>
+    <strong>Send this to your coach.</strong> Copy the code, open the coach in claude.ai, and paste it under Drills → Bring in a result. Only numbers cross over.
+    ${words ? '<label style="display:block;margin-top:6px"><input type="checkbox" data-words> Include the words I said — text only, never audio</label>' : ''}
+    <textarea readonly rows="3" data-code aria-label="Result code" style="width:100%;margin-top:8px;font-family:var(--mono);font-size:11px;padding:6px;border-radius:6px;border:1px solid var(--line);background:transparent;color:inherit"></textarea>
+    <div class="bar" style="margin-top:6px"><button class="btn" data-copy>Copy code</button>
+      <a class="btn quiet" href="${COACH_URL}" target="_blank" rel="noopener">Open the coach →</a></div></div>`);
+  const box = el.lastElementChild, ta = box.querySelector('[data-code]');
+  ta.value = code(false);
+  box.querySelector('[data-words]')?.addEventListener('change', e => { ta.value = code(e.target.checked); });
+  box.querySelector('[data-copy]').onclick = async e => {
+    try { await navigator.clipboard.writeText(ta.value); e.target.textContent = 'Copied'; }
+    catch { ta.focus(); ta.select(); e.target.textContent = 'Selected — copy it'; }
+  };
+}
+
+/** The verdict rows, shared by a local run and an imported one. */
+function verdictHTML(out, notes = []) {
+  const rows = out.checks.map(c => `<div style="font-family:var(--mono);font-size:12px;padding:2px 0">
+    <span class="pill ${c.pass?'doc':'orig'}" style="margin:0 6px 0 0">${c.pass?'pass':'miss'}</span>${esc(c.metric)}
+    ${Number.isFinite(c.value)?`= ${c.value.toFixed(3)}`:'not measured'}
+    ${c.rule?`· needs ${c.rule.op} ${JSON.stringify(c.rule.value)}`:''}</div>`).join('');
+  return `<div class="note ${out.passed?'ok':'warn'}" style="margin-top:12px">
+       ${out.passed ? 'Benchmark met.' : 'Not this time.'}
+       Streak ${out.streak} of ${out.needed}${out.justGraduated?' — graduated.':'.'}
+     </div>${rows}` +
+    (notes.length ? `<div class="note" style="margin-top:8px">${notes.map(esc).join('<br>')}</div>` : '') +
+    (out.learned
+      ? `<div class="note ok" style="margin-top:8px">Learned: ${out.observations.map(o=>`${esc(o.metric)} moved ${o.improvement>0?'+':''}${o.improvement.toFixed(2)} band-widths`).join(', ')}. That went into the model that picks your next drill.</div>`
+      : `<div class="note warn" style="margin-top:8px">No before/after pair, so nothing was learned from this run — only the benchmark was checked.</div>`);
+}
+
+/** Coach: take a code from the station and count it, once. */
+function importResult() {
+  const r = decodeResult($('#importCode').value, registry);
+  const outEl = $('#importOut');
+  $('#importReview').textContent = '';
+  if (!r.ok) { outEl.innerHTML = `<div class="note bad" style="margin-top:8px">${esc(r.error)}</div>`; return; }
+  const x = r.result;
+  if (alreadyImported(state.imported, x.nonce)) {
+    outEl.innerHTML = `<div class="note warn" style="margin-top:8px">Already imported — a result counts once.</div>`; return;
+  }
+  state.imported = rememberImport(state.imported, x.nonce);
+  const dropped = r.dropped.length ? `<div class="note warn" style="margin-top:8px">Left out, because they could not be real measurements: ${r.dropped.map(esc).join('; ')}.</div>` : '';
+  const where = { card: $('#importCard'), out: $('#importReview') };
+  if (x.kind === 'drill') {
+    const out = recordSession(state.drills, x.drill, { pre: x.pre, post: x.post, judged: x.judged, at: x.at, efficacy });
+    saveAll();
+    outEl.innerHTML = `<div style="margin-top:10px;font-weight:600">${esc(x.drill.name)} · ${new Date(x.at).toLocaleString()}</div>` + verdictHTML(out) + dropped;
+    renderStages(); renderDrillList();
+    const v = x.judged || x.post;
+    coachOn(v, score(v, { category: x.drill.category }), weakestMetric(v, TARGETS), v.hedge_density, x.transcript, [], where);
+  } else {
+    const sc = score(x.post, { category: 'exposure' });
+    state.takes.push({ at: x.at, score: sc.score, wpm: x.post.wpm }); save(state); renderTakes();
+    outEl.innerHTML = `<div class="note ok" style="margin-top:8px">Take from ${new Date(x.at).toLocaleString()} added to your history · composite ${sc.score}.</div>` + dropped;
+    coachOn(x.post, sc, weakestMetric(x.post, TARGETS), x.post.hedge_density, x.transcript, [], where);
+  }
+  $('#importCode').value = '';
+}
+$('#importBtn').onclick = importResult;
+$('#stationLink').href = STATION_URL;
+$('#importCard').hidden = !MIC_FORBIDDEN;
+if (MIC_FORBIDDEN) $('#takeNote').innerHTML = `<div class="note warn">This page can't hear you, so a take here measures pace from the clock only. For pitch, fillers and live cues, practise on <a href="${STATION_URL}" target="_blank" rel="noopener">the station</a> and bring the result back under Drills.</div>`;
+
 function renderStages() {
   $('#stageBar').innerHTML = stageProgress(registry.drills, state.drills).map(s => `
     <div class="stat"><div class="k">stage ${s.stage}</div>
@@ -711,6 +804,9 @@ function renderDrillList() {
       <p>${esc(d.coach_brief.replace(/^AUTHORED\.\s*/,''))}</p>
       ${r.runnable
         ? `<button class="btn" data-run="${d.id}" style="margin-top:8px">Run</button>`
+        : MIC_FORBIDDEN && runnability(d, STATION_CAPS).runnable
+        ? `<div style="margin-top:8px"><a class="btn" href="${STATION_URL}#drill=${d.id}" target="_blank" rel="noopener" data-station="${d.id}">Measure it on the station →</a>
+           <span class="sub" style="margin-left:6px">then paste the result above.</span></div>`
         : `<div class="note warn" style="margin-top:8px">${r.missing.every(m => SENSED_VISION.has(m)) ? 'Needs the camera' : 'Not measurable yet'} — ${MIC_FORBIDDEN ? 'this view' : 'this device'} cannot measure ${esc(r.missing.join(', '))}.</div>`}
     </div>`;
   }).join('');
@@ -783,19 +879,8 @@ function finishRun() {
   const out = recordSession(state.drills, run.drill, { pre: run.pre, post: run.post, judged, efficacy });
   run.judged = judged;
   saveAll();
-  const rows = out.checks.map(c => `<div style="font-family:var(--mono);font-size:12px;padding:2px 0">
-    <span class="pill ${c.pass?'doc':'orig'}" style="margin:0 6px 0 0">${c.pass?'pass':'miss'}</span>${esc(c.metric)}
-    ${Number.isFinite(c.value)?`= ${c.value.toFixed(3)}`:'not measured'}
-    ${c.rule?`· needs ${c.rule.op} ${JSON.stringify(c.rule.value)}`:''}</div>`).join('');
-  $('#verdict').innerHTML =
-    `<div class="note ${out.passed?'ok':'warn'}" style="margin-top:12px">
-       ${out.passed ? 'Benchmark met.' : 'Not this time.'}
-       Streak ${out.streak} of ${out.needed}${out.justGraduated?' — graduated.':'.'}
-     </div>${rows}` +
-    (run.drillOut?.notes?.length ? `<div class="note" style="margin-top:8px">${run.drillOut.notes.map(esc).join('<br>')}</div>` : '') +
-    (out.learned
-      ? `<div class="note ok" style="margin-top:8px">Learned: ${out.observations.map(o=>`${esc(o.metric)} moved ${o.improvement>0?'+':''}${o.improvement.toFixed(2)} band-widths`).join(', ')}. That went into the model that picks your next drill.</div>`
-      : `<div class="note warn" style="margin-top:8px">No before/after pair, so nothing was learned from this run — only the benchmark was checked.</div>`);
+  $('#verdict').innerHTML = verdictHTML(out, run.drillOut?.notes || []);
+  if (!MIC_FORBIDDEN && run.drill.telemetry_gated) exportBlock($('#verdict'), { kind: 'drill', drill: run.drill.id, pre: run.pre, post: run.post, judged });
   $('#phaseBtn').disabled = true; $('#phaseBtn').textContent = 'Done';
   renderStages(); renderDrillList();
 }
@@ -910,6 +995,7 @@ async function measurePhase(secs, drill = null, proto = null, pre = null) {
 
 renderStages(); renderDrillList();
 
+
 /* ================= BENCH ================= */
 const SL = { gaze_fixation_ratio:[0,1,.01,.72], wpm:[60,240,1,140], pitch_semitone_sd:[0,10,.1,3.1],
              terminal_pitch_slope:[-5,5,.1,-.8], filler_density:[0,.12,.001,.008], truth_plane_occupancy:[0,1,.01,.35] };
@@ -1022,6 +1108,17 @@ const origRenderDrillList = renderDrillList;
 renderDrillList = function(){ origRenderDrillList(); wireSpeakers(); };
 const origStartRun = startRun;
 startRun = function(d){ origStartRun(d); wireSpeakers(); };
+
+/* the coach links here as #drill=1.3: open straight onto that drill —
+   last, once the tabs and every wrapper above exist */
+{
+  const want = /^#drill=([\d.]+)$/.exec(location.hash)?.[1];
+  const d = want && registry.drills.find(x => x.id === want);
+  if (d && !MIC_FORBIDDEN && runnability(d, caps()).runnable) {
+    document.querySelector('[role="tab"][data-v="drills"]').click();
+    startRun(d);
+  }
+}
 
 /* everything above exists now — safe to ask what this view can do */
 detectCapability();

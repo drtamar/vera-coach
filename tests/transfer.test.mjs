@@ -79,6 +79,14 @@ const post = { wpm: 138.04, filler_density: 0.021, speech_onset_latency_s: 1.1, 
     && r.dropped.some(d => /blink_rate: not a number/.test(d)), JSON.stringify(r.dropped));
 }
 
+/* a protocol drill carries its judged vector separately from the after-take */
+{
+  const judged = { ...post, word_count_reduction: 0.8, wpm: 141 };
+  const r = decodeResult(encodeResult({ kind: 'drill', drill: '3.2', pre, post, judged }), registry);
+  t('judged vector survives alongside the after-take', r.ok && r.result.judged.word_count_reduction === 0.8 && r.result.post.wpm === 138.04);
+  t('a code without one decodes judged as null', decodeResult(encodeResult({ kind: 'drill', drill: '1.3', post }), registry).result.judged === null);
+}
+
 /* encoding only ever writes numbers */
 {
   const code = encodeResult({ kind: 'drill', drill: '1.3', post: { wpm: 140, track: [1, 2, 3], note: 'x', nan: NaN, inf: Infinity } });
