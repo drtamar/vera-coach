@@ -1,27 +1,51 @@
 # What's missing
 
-Audited against the code on 2026-10-02, not from memory. Every claim below was
+Audited against the code on 2026-10-02, not from memory; §1 re-measured on 2026-12-05. Every claim below was
 checked by running something; where a count appears, a script produced it.
 
 Ordered by what blocks the most.
 
 ---
 
-## 1. Blocking — the camera
+## 1. Blocking — the artifact frame grants neither camera nor microphone
 
-**The vision pipeline cannot run in the published artifact.** MediaPipe's WASM is on an
-allowed CDN, but its *models* are served from `storage.googleapis.com`, which the artifact
-CSP does not permit. `app/sensing/pipeline.mjs` has never run against a real camera anywhere.
+**Probed on 2026-12-05 in the real artifact viewer, not a local server.** A probe page
+published as an artifact reported, from inside the frame:
 
-This one gap accounts for most of what follows.
+| Check | Result |
+|---|---|
+| `permissionsPolicy.allowsFeature('camera')` | `false` |
+| `permissionsPolicy.allowsFeature('microphone')` | `false` |
+| Console | `Permissions policy violation: microphone is not allowed in this document.` (same for camera) |
+| Secure context, `getUserMedia` present | yes, yes — the API exists; the frame refuses it |
+| MediaPipe bundle + WASM served from the artifact's own origin | 200 · 0.13 MB, 0.21 MB, 9.0 MB `application/wasm` |
+| `FilesetResolver.forVisionTasks('./mp/wasm')` | loads |
+| Face / pose models (`.task`) as supporting files | **refused at publish**: a `.task` file is a zip archive, and artifacts accept no archive under any content type |
 
-- [ ] **13 of 21 drills cannot be run.** 8 are gated on vision metrics outright; 5 more are
-      blocked by §2. Only 8 are genuinely runnable today.
-- [ ] **3 of 7 live cues can never fire** — `lens_contact_lost`, `hands_dropped`,
-      `excessive_sway`. Implemented and unit-tested, unreachable in practice.
-- [ ] **Decide the hosting question.** Self-host the MediaPipe models on an allowed origin,
-      or accept that the artifact is audio-only and the camera half needs a normal deployment.
-      This is a hosting decision, not a code one.
+This is not a permission the viewer can grant. Camera and microphone are not among the
+capabilities this account can declare for an artifact (the full list: `artifact`, `assets`,
+`comments`, `db`, `desktop`, `dictation`, `downloads`, `files`, `mcp`, `room`, `sample`,
+`tts`, `user`). The nearest is `dictation`: the platform holds the microphone and hands the
+page **words, never sound** — enough for pace, fillers and hedges, never for pitch, energy or
+silence. Web Speech recognition needs the microphone too, so it is blocked as well.
+
+What this means for the published studio, which every earlier mic test missed because they
+all ran on a local server:
+
+- [x] **It offered 3.1, 3.3 and 3.4 in a frame where they can never be measured**, and told
+      viewers to "allow" a microphone the frame forbids. Fixed: the studio reads the frame's
+      policy before rendering, offers only the 5 unmeasured drills there, and says why.
+      `tests/studio.test.mjs` runs the page under both policies and fails on the old build.
+- [ ] **In the published artifact, 0 measured drills are runnable.** Locally, 8 of 21 (5
+      unmeasured + 3.1, 3.3, 3.4).
+- [ ] **The vision half cannot ship as an artifact at all** — the models are refused, and the
+      camera with them. 8 drills and 3 of 7 live cues (`lens_contact_lost`, `hands_dropped`,
+      `excessive_sway`) depend on it.
+- [ ] **Decide where sensing runs.** Not a code question. The options, each a real trade:
+      a self-hosted page (e.g. GitHub Pages from this public repo) gets camera, mic and models
+      but loses the subscription-backed coach, which exists only inside claude.ai; the artifact
+      keeps the coach but can only ever hear words; a split runs sensing locally or self-hosted
+      and carries numbers, never media, into the artifact.
 
 ## 2. Blocking — metrics nothing computes
 
@@ -39,7 +63,12 @@ which metric is missing instead of inviting a run that cannot be passed.
 - [ ] `bridge_latency_s`, `pitch_spike_ratio`, `negative_word_echoes` → unblocks **5.1 ABC Bridging**
 - [ ] `vocal_energy_decay`, `conclusion_timing_error_s` → unblocks **5.3 Accordion Energy**
 
-All ten are audio-derivable. None needs the camera.
+All ten are audio-derivable; none needs the camera. But "audio" splits in two now (§1):
+`restarts`, `negative_word_echoes`, `word_count_reduction`, and approximately
+`speech_onset_latency_s`, `bridge_latency_s`, `tempo_variance_wpm` and
+`conclusion_timing_error_s`, come from words and their arrival times, so `dictation` could
+produce them inside the artifact. `pitch_spike_ratio` and `vocal_energy_decay` need the sound
+itself, and only exist where the page holds the microphone.
 
 ## 3. Unbuilt mechanics the drills depend on
 
@@ -66,8 +95,14 @@ Built, tested against fakes, never once exercised for real:
 - [ ] **No authenticated API request has ever completed.** Generation and research are covered
       against an injected fake for every failure path; no real call has been made.
       `npm run connect -- --verify` is free and settles it in seconds.
-- [ ] **`pipeline.mjs` has never seen a camera.** The metric arithmetic is tested against
-      synthesized signals; the MediaPipe wiring is untested.
+- [ ] **`pipeline.mjs` has never seen a real camera.** Half-closed on 2026-12-05: on a local
+      server, the runtime loaded from same-origin WASM, built FaceLandmarker from a
+      same-origin model and ran inference on a browser's synthetic camera frames. A real face
+      in front of a real lens is still unchecked.
+- [x] **The pose model URL pointed at an object that does not exist** (`NoSuchKey`): the
+      camera pipeline would have failed the instant anyone ran it. Fixed, and
+      `tests/assets.test.mjs` now fetches every remote asset the pipeline names and fails on
+      anything but a real file.
 - [ ] **No live cue has ever been triggered by a real voice.** The governor is tested with
       synthetic ticks and the render path is tested directly, but the full
       audio → rolling window → governor → UI path has never run on actual speech.

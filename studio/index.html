@@ -472,6 +472,7 @@ async function startTake() {
 
   // mic is a bonus, never a requirement — the artifact frame may not delegate it
   try {
+    if (MIC_FORBIDDEN) throw new Error('microphone not permitted in this frame');
     const stream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:false, autoGainControl:false } });
     take.stream = stream; take.mic = true;
     $('#micTag').textContent = 'mic live'; $('#micTag').classList.remove('off');
@@ -507,7 +508,7 @@ async function startTake() {
     }
   } catch {
     $('#micTag').textContent = 'no mic — pace only'; $('#micTag').classList.add('off');
-    $('#takeNote').innerHTML = `<div class="note warn">No microphone in this view. Pace is still measured from the clock, but live coaching needs to hear you, so there will be no cues during this take.</div>`;
+    $('#takeNote').innerHTML = `<div class="note warn">${MIC_FORBIDDEN ? 'This view can\'t use a microphone — the page it runs in doesn\'t permit it.' : 'No microphone in this view.'} Pace is still measured from the clock, but live coaching needs to hear you, so there will be no cues during this take.</div>`;
   }
 }
 
@@ -653,7 +654,15 @@ $('#v-drills').append(frag(`
    Nearly every device has a mic; whether permission is granted is only knowable
    by asking. Starting at false hid eight runnable drills from someone who had
    simply not been asked yet. It downgrades on a real failure instead. */
-let audioOk = true;
+/* ...unless the frame itself says no. A claude.ai artifact frame does not
+   delegate the microphone (or camera) to the page; getUserMedia then fails
+   whatever the viewer clicks. Read the policy without prompting, so the list
+   never offers drills nothing here can measure, and nobody is told to "allow"
+   something that is not theirs to allow. */
+const framePolicy = document.permissionsPolicy || document.featurePolicy;
+const MIC_FORBIDDEN = !!framePolicy?.allowsFeature && framePolicy.allowsFeature('microphone') === false;
+let audioOk = !MIC_FORBIDDEN;
+if (MIC_FORBIDDEN) { $('#micTag').textContent = 'mic blocked here'; $('#micTag').classList.add('off'); }
 /* Exactly what measurePhase() returns below — not what is derivable in theory.
    A drill whose benchmark we never compute would fail forever with "not
    measured", so it must not be offered at all. */
@@ -669,7 +678,9 @@ function renderStages() {
   const rec = recommend({ drills: registry.drills, store: state.drills, efficacy, weakest: w?.metric, caps: caps() });
   $('#recommend').innerHTML = rec
     ? `<div class="note ok">Next: <strong>${esc(rec.drill.name)}</strong> — ${esc(rec.why)}. <button class="btn go" data-run="${rec.drill.id}" style="margin-left:8px">Run it</button></div>`
-    : `<div class="note warn">Nothing runnable without a microphone. Allow one and reopen this tab.</div>`;
+    : MIC_FORBIDDEN
+      ? `<div class="note warn">This view can't use a microphone — the page it runs in doesn't permit it, so nothing a measured drill checks can be heard. The unmeasured drills below still run.</div>`
+      : `<div class="note warn">Nothing runnable without a microphone. Allow one and reopen this tab.</div>`;
 }
 let lastTelemetry = null;
 
@@ -786,6 +797,7 @@ async function measurePhase(secs) {
   phaseState = st;
   $('#recDot').classList.add('live');
   try {
+    if (MIC_FORBIDDEN) throw new Error('microphone not permitted in this frame');
     const stream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:false, autoGainControl:false } });
     st.stream = stream; audioOk = true;
     $('#micTag').textContent = 'mic live'; $('#micTag').classList.remove('off');
@@ -812,7 +824,7 @@ async function measurePhase(secs) {
     // now we know, rather than assumed — tell the list so it stops offering
     // drills whose benchmark nothing can check
     audioOk = false;
-    $('#micTag').textContent = 'no mic'; $('#micTag').classList.add('off');
+    $('#micTag').textContent = MIC_FORBIDDEN ? 'mic blocked here' : 'no mic'; $('#micTag').classList.add('off');
     renderStages(); renderDrillList();
   }
   await new Promise(resolve => {

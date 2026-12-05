@@ -235,8 +235,11 @@ The product UI, four sections:
 Published it needs the `sample` capability for the chat and the coaching. **Everything else
 works without it** — script writing by hand, the prompter, pace telemetry, drills and the
 bench all run with no model access at all, and the page says so rather than offering dead
-buttons. The microphone is likewise a bonus: when the frame does not grant it, the take still
-measures pace and says which dimensions it could not read.
+buttons. The microphone is likewise a bonus — and **the published artifact never has one.**
+Probed in the real viewer, a claude.ai artifact frame permits neither microphone nor camera,
+and neither is a capability an artifact can ask for (see `MISSING.md` §1). The studio reads
+that policy up front: in an artifact it measures pace from the clock, offers only the drills
+that need no measuring, and says why. Run locally (`npm run studio`), it hears you.
 
 The script lives in browser storage only — per viewer, not synced, not visible to anyone
 else. There is a Copy button because that is a real limitation, not a detail.
@@ -254,9 +257,11 @@ is what lets day-to-day variance cancel instead of being credited to the drill. 
 only afterwards would produce a number that looks like evidence and is not, and a run without
 a baseline says plainly that nothing was learned from it.
 
-Thirteen of the twenty-one drills run on a microphone alone. The other eight are gated on
-gaze, gesture placement or sway, and say so rather than letting you practise against a bar
-nothing is checking. Capability is assumed optimistically and downgraded on a real failure —
+Eight of the twenty-one drills run today with a microphone — locally, where the page holds
+one: five that need no measuring, plus 3.1, 3.3 and 3.4. Five more would run on a microphone
+alone once their metrics exist (`MISSING.md` §2). The other eight are gated on gaze, gesture
+placement or sway, and say so rather than letting you practise against a bar nothing is
+checking. In the published artifact, only the five unmeasured drills run. Capability is assumed optimistically and downgraded on a real failure —
 starting pessimistic hid eight runnable drills from someone who had simply not been asked for
 a microphone yet.
 
@@ -340,10 +345,12 @@ npm test            # all suites; the browser suite skips if playwright is absen
 npm i && npm test   # includes the on-ramp browser suite
 ```
 
-517 tests: scoring and learning (77), sensing against synthesized ground truth (65), the
-privacy invariant (36), tool schemas (21), the live cue governor (33), drill sessions (38),
+541 tests: scoring and learning (77), sensing against synthesized ground truth (65), the
+privacy invariant (36), every remote asset the camera pipeline loads actually exists (7),
+tool schemas (21), the live cue governor (33), drill sessions (38),
 voice and personas (48), auth and platform gating (51), drill generation (58), technique
-research (45), real-SDK integration (10), the sandbox in a real browser (24), on-ramp UI (21).
+research (45), real-SDK integration (10), the sandbox in a real browser (24), on-ramp UI (21), and the studio under both frame
+policies — microphone allowed and forbidden (7).
 
 The integration suite puts the actual SDK in the path and inspects what reaches the wire,
 because every other suite injects a fake client and therefore validates this project's

@@ -4,6 +4,7 @@ const suites = [
   { file: 'core.test.mjs',    name: 'scoring + learning' },
   { file: 'sensing.test.mjs', name: 'sensing fixtures' },
   { file: 'privacy.test.mjs', name: 'privacy invariant' },
+  { file: 'assets.test.mjs',  name: 'remote assets exist' },
   { file: 'tools.test.mjs',   name: 'tool schemas' },
   { file: 'live.test.mjs',    name: 'live coaching' },
   { file: 'session.test.mjs', name: 'drill sessions' },
@@ -14,6 +15,7 @@ const suites = [
   { file: 'integration.test.mjs', name: 'real SDK integration' },
   { file: 'sandbox.test.mjs', name: 'sandbox browser', needs: 'playwright' },
   { file: 'onramp.test.mjs',  name: 'on-ramp browser', needs: 'playwright' },
+  { file: 'studio.test.mjs',  name: 'studio browser (both frame policies)', needs: 'playwright' },
 ];
 
 let failed = 0, skipped = 0;

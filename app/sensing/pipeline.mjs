@@ -17,9 +17,22 @@ import {
   wordsPerMinute, fillerDensity, hedgeDensity, apologyCount,
 } from './audio.mjs';
 
-const VISION_CDN = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
-const FACE_MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
-const POSE_MODEL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker.task';
+/**
+ * Every external asset the vision pipeline loads, in one exported place so a
+ * test can check that each one actually exists. The pose URL here pointed at a
+ * file that never existed (`pose_landmarker.task` instead of
+ * `pose_landmarker_lite.task`) for the whole life of this module, and no
+ * fixture test could have caught it — fixtures never touch the network.
+ */
+export const VISION_VERSION = '0.10.14';
+export const REMOTE_ASSETS = {
+  bundle: `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VISION_VERSION}/vision_bundle.mjs`,
+  wasmBase: `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${VISION_VERSION}/wasm`,
+  faceModel: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+  poseModel: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task',
+};
+/** Files FilesetResolver fetches from `wasmBase`. */
+export const WASM_FILES = ['vision_wasm_internal.js', 'vision_wasm_internal.wasm'];
 
 const FRAME_MS = 33;      // ~30fps
 const AUDIO_FRAME = 2048;
@@ -44,20 +57,24 @@ export class SensingSession {
     this.restarts = 0;
   }
 
-  async init() {
+  /**
+   * `assets` defaults to the public CDNs. Pass same-origin paths to run inside a
+   * page whose CSP blocks those hosts — the published artifact is one.
+   */
+  async init(assets = REMOTE_ASSETS) {
     const { FilesetResolver, FaceLandmarker, PoseLandmarker } = await import(
-      /* @vite-ignore */ `${VISION_CDN}/vision_bundle.mjs`
+      /* @vite-ignore */ assets.bundle
     );
-    const files = await FilesetResolver.forVisionTasks(`${VISION_CDN}/wasm`);
+    const files = await FilesetResolver.forVisionTasks(assets.wasmBase);
     this.face = await FaceLandmarker.createFromOptions(files, {
-      baseOptions: { modelAssetPath: FACE_MODEL, delegate: 'GPU' },
+      baseOptions: { modelAssetPath: assets.faceModel, delegate: 'GPU' },
       runningMode: 'VIDEO',
       numFaces: 1,
       outputFaceBlendshapes: true,
       outputFacialTransformationMatrixes: true,
     });
     this.pose = await PoseLandmarker.createFromOptions(files, {
-      baseOptions: { modelAssetPath: POSE_MODEL, delegate: 'GPU' },
+      baseOptions: { modelAssetPath: assets.poseModel, delegate: 'GPU' },
       runningMode: 'VIDEO',
       numPoses: 1,
     });
