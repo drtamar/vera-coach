@@ -115,6 +115,28 @@ const MEDIA  = /\b(MediaStream|MediaRecorder|captureStream|toDataURL|toBlob|getI
     JSON.stringify(sample).length < 700 && !JSON.stringify(sample).includes('data:'));
 }
 
+/* ---------- 5. the result code: the only thing that crosses to the coach ----------
+   The station measures, the coach reviews. What moves between them must be
+   numbers, plus the words only when the speaker opts in — never a track of
+   frames or samples, which is what raw media reduced to arrays would look like. */
+{
+  const { encodeResult } = await import('../app/coaching/transfer.mjs');
+  const src = readFileSync(join(ROOT, 'app', 'coaching', 'transfer.mjs'), 'utf8')
+    .split('\n').filter(l => !/^\s*(\*|\/\/)/.test(l)).join('\n');
+  t('transfer: makes no network calls', !EGRESS.test(src));
+  t('transfer: touches no media', !MEDIA.test(src));
+  const track = Array.from({ length: 500 }, (_, i) => Math.sin(i));
+  const code = encodeResult({ kind: 'take', post: { wpm: 140, pitch: track, energy: track, frames: [{ x: 1 }] } });
+  const body = JSON.parse(Buffer.from(code.split('.')[1], 'base64url').toString());
+  const leaves = [];
+  (function walkVal(v) { if (v && typeof v === 'object') Object.values(v).forEach(walkVal); else leaves.push(v); })(body);
+  t('transfer: a code holds no arrays', !JSON.stringify(body).includes('['));
+  t('transfer: a code\'s leaves are numbers and fixed labels only',
+    leaves.every(v => typeof v === 'number' || ['take', 'drill'].includes(v) || /^[0-9a-f]{16}$/.test(v)), JSON.stringify(leaves.slice(0, 8)));
+  t('transfer: no transcript unless asked for', !('transcript' in body));
+  t('transfer: a code is small', code.length < 400, String(code.length));
+}
+
 console.log(pass.map(s => '  PASS  ' + s).join('\n'));
 if (fail.length) console.log('\n' + fail.map(s => '  FAIL  ' + s).join('\n'));
 console.log(`\n${pass.length} passed, ${fail.length} failed`);

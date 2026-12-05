@@ -107,6 +107,198 @@
       ]
     }
   },
+  "measures": {
+    "_note": "Every graduation metric that is not a scoring metric above: its unit and the range a real measurement can fall in. Not targets — the bar lives in each drill's graduation predicate. Used to reject impossible values arriving from outside the page (an imported result code), never to grade.",
+    "duration_s": {
+      "unit": "s",
+      "plausible": [
+        0,
+        3600
+      ]
+    },
+    "silence_ratio": {
+      "unit": "ratio",
+      "plausible": [
+        0,
+        1
+      ]
+    },
+    "hedge_density": {
+      "unit": "ratio",
+      "plausible": [
+        0,
+        1
+      ]
+    },
+    "speech_onset_latency_s": {
+      "unit": "s",
+      "plausible": [
+        0,
+        120
+      ]
+    },
+    "restarts": {
+      "unit": "count",
+      "plausible": [
+        0,
+        100
+      ]
+    },
+    "pitch_baseline_shift": {
+      "unit": "semitones",
+      "plausible": [
+        -24,
+        24
+      ]
+    },
+    "word_count_reduction": {
+      "unit": "ratio",
+      "plausible": [
+        -5,
+        1
+      ]
+    },
+    "negative_word_echoes": {
+      "unit": "count",
+      "plausible": [
+        0,
+        100
+      ]
+    },
+    "pitch_spike_ratio": {
+      "unit": "ratio",
+      "plausible": [
+        -1,
+        5
+      ]
+    },
+    "bridge_latency_s": {
+      "unit": "s",
+      "plausible": [
+        0,
+        120
+      ]
+    },
+    "vocal_energy_decay": {
+      "unit": "ratio",
+      "plausible": [
+        -5,
+        1
+      ]
+    },
+    "conclusion_timing_error_s": {
+      "unit": "s",
+      "plausible": [
+        0,
+        900
+      ]
+    },
+    "tempo_variance_wpm": {
+      "unit": "words_min",
+      "plausible": [
+        0,
+        300
+      ]
+    },
+    "scroll_lead_s": {
+      "unit": "s",
+      "plausible": [
+        -10,
+        10
+      ]
+    },
+    "apology_phrases": {
+      "unit": "count",
+      "plausible": [
+        0,
+        100
+      ]
+    },
+    "recovery_pause_s": {
+      "unit": "s",
+      "plausible": [
+        0,
+        60
+      ]
+    },
+    "transcription_stumbles": {
+      "unit": "count",
+      "plausible": [
+        0,
+        200
+      ]
+    },
+    "head_yaw_deviation_deg": {
+      "unit": "deg",
+      "plausible": [
+        0,
+        90
+      ]
+    },
+    "horizontal_eye_deviation_deg": {
+      "unit": "deg",
+      "plausible": [
+        0,
+        90
+      ]
+    },
+    "clavicular_rise_mm": {
+      "unit": "mm",
+      "plausible": [
+        0,
+        100
+      ]
+    },
+    "torso_lateral_displacement_cm": {
+      "unit": "cm",
+      "plausible": [
+        0,
+        100
+      ]
+    },
+    "hands_below_frame_events": {
+      "unit": "count",
+      "plausible": [
+        0,
+        100
+      ]
+    },
+    "au12_smile_events": {
+      "unit": "count",
+      "plausible": [
+        0,
+        200
+      ]
+    },
+    "brow_flash_rate": {
+      "unit": "per_min",
+      "plausible": [
+        0,
+        60
+      ]
+    },
+    "facial_grimace_events": {
+      "unit": "count",
+      "plausible": [
+        0,
+        200
+      ]
+    },
+    "eye_flash_clean_events": {
+      "unit": "count",
+      "plausible": [
+        0,
+        100
+      ]
+    },
+    "reflection_glance_duration_s": {
+      "unit": "s",
+      "plausible": [
+        0,
+        30
+      ]
+    }
+  },
   "drills": [
     {
       "id": "0.1",
