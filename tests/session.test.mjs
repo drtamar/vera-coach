@@ -31,6 +31,19 @@ const byId = id => registry.drills.find(d => d.id === id);
     runnability(byId('1.3'), audioOnly).missing.includes('speech_onset_latency_s'));
 }
 
+/* ---------- what the station really measures: the pipeline's own sets ---------- */
+{
+  const { AUDIO_METRICS: A, VISION_METRICS: V } = await import('../app/sensing/pipeline.mjs');
+  const station = { produced: new Set([...A, ...V]) };
+  const ids = registry.drills.filter(d => runnability(d, station).runnable).map(d => d.id);
+  t('station: 12 drills runnable with microphone and camera',
+    ids.join() === '0.1,0.2,1.1,1.3,1.4,1.5,1.6,2.1,2.2,3.1,3.3,3.4', ids.join());
+  const micOnly = registry.drills.filter(d => runnability(d, { produced: A }).runnable).map(d => d.id);
+  t('station without a camera: 9 (the camera drills drop out, nothing else)', micOnly.length === 9, micOnly.join());
+  t('coach (no microphone): only the 5 that need no measuring',
+    registry.drills.filter(d => runnability(d, { produced: new Set() }).runnable).length === 5);
+}
+
 /* ---------- graduation needs three CONSECUTIVE sessions ---------- */
 {
   const drill = byId('3.3');   // silence_ratio between .15-.20, filler_density < .008

@@ -164,6 +164,7 @@ import { runnability, recordSession, recommend, stageProgress, BRACKET_S } from 
 import { speak, stop as stopSpeech, voices, pickVoice, isAvailable as ttsAvailable } from '../app/voice/speak.mjs';
 import { PERSONAS, byId as personaById, compose, reviewPrompt, DEFAULT_ID } from '../app/coaching/persona.mjs';
 import { meetsGraduation, REQUIRED_CONSECUTIVE } from '../app/scoring/score.mjs';
+import { SensingSession, AUDIO_METRICS as SENSED_AUDIO, VISION_METRICS as SENSED_VISION } from '../app/sensing/pipeline.mjs';
 
 const registry = await (await fetch('../registry/drills.json')).json();
 const $ = s => document.querySelector(s);
@@ -641,6 +642,8 @@ $('#v-drills').append(frag(`
     <button class="btn quiet" id="abortBtn">Cancel</button>
     <span id="phaseClock" style="font-family:var(--mono);font-size:15px;font-variant-numeric:tabular-nums"></span>
   </div>
+  <video id="camPreview" playsinline muted aria-label="Camera preview — stays on this device" hidden
+         style="width:100%;max-width:280px;border-radius:8px;margin-top:10px;background:#000;transform:scaleX(-1)"></video>
   <div id="phaseNote"></div>
   <div id="verdict"></div>
 </div>
@@ -665,10 +668,14 @@ let audioOk = !MIC_FORBIDDEN;
 if (MIC_FORBIDDEN) { $('#micTag').textContent = 'mic blocked here'; $('#micTag').classList.add('off'); }
 /* Exactly what measurePhase() returns below — not what is derivable in theory.
    A drill whose benchmark we never compute would fail forever with "not
-   measured", so it must not be offered at all. */
-const MEASURED = new Set(['wpm','filler_density','hedge_density','pitch_semitone_sd',
-                          'terminal_pitch_slope','silence_ratio','duration_s']);
-const caps = () => ({ produced: audioOk ? MEASURED : new Set() });
+   measured", so it must not be offered at all. Both sets come from the sensing
+   module itself, so this list cannot drift from what it actually computes.
+   The camera is assumed like the microphone: present until a real attempt
+   fails. It never exists where the frame forbids it. */
+const CAM_FORBIDDEN = !!framePolicy?.allowsFeature && framePolicy.allowsFeature('camera') === false;
+let visionOk = !CAM_FORBIDDEN && !!navigator.mediaDevices?.getUserMedia;
+const caps = () => ({ produced: !audioOk ? new Set() : visionOk ? new Set([...SENSED_AUDIO, ...SENSED_VISION]) : SENSED_AUDIO });
+const needsCamera = d => !!d?.telemetry_gated && Object.keys(d.graduation || {}).some(m => SENSED_VISION.has(m));
 
 function renderStages() {
   $('#stageBar').innerHTML = stageProgress(registry.drills, state.drills).map(s => `
@@ -699,7 +706,7 @@ function renderDrillList() {
       <p>${esc(d.coach_brief.replace(/^AUTHORED\.\s*/,''))}</p>
       ${r.runnable
         ? `<button class="btn" data-run="${d.id}" style="margin-top:8px">Run</button>`
-        : `<div class="note warn" style="margin-top:8px">Needs the camera — this device cannot measure ${esc(r.missing.join(', '))}.</div>`}
+        : `<div class="note warn" style="margin-top:8px">${r.missing.every(m => SENSED_VISION.has(m)) ? 'Needs the camera' : 'Not measurable yet'} — ${MIC_FORBIDDEN ? 'this view' : 'this device'} cannot measure ${esc(r.missing.join(', '))}.</div>`}
     </div>`;
   }).join('');
 }
@@ -735,7 +742,7 @@ function renderPhaseBar() {
   }).join('');
 }
 
-$('#abortBtn').onclick = () => { stopPhase(); run = null; $('#runCard').hidden = true; };
+$('#abortBtn').onclick = () => { stopPhase(); run = null; $('#runCard').hidden = true; $('#camPreview').hidden = true; };
 $('#phaseBtn').onclick = async () => {
   if (!run) return;
   const next = run.phase === 'idle' ? 'baseline' : run.phase === 'baseline' ? 'drill' : 'post';
@@ -746,7 +753,7 @@ $('#phaseBtn').onclick = async () => {
     ? `<div class="note ok">Run the drill as written. ${run.drill.intervention_cues?.[0] ? 'If you slip: ' + esc(run.drill.intervention_cues[0].say) : ''}</div>`
     : `<div class="note ok">Speak freely for ${secs} seconds — this is the measurement, not the drill.</div>`;
 
-  const telemetry = await measurePhase(secs);
+  const telemetry = await measurePhase(secs, run.drill);
   if (!run) return;                                   // cancelled mid-phase
   if (telemetry === null) {                           // void phase — repeat it, do not score it
     run.phase = next === 'baseline' ? 'idle' : next === 'drill' ? 'baseline' : 'drill';
@@ -783,74 +790,86 @@ function finishRun() {
   renderStages(); renderDrillList();
 }
 
-/** One measured take. Reuses the same acoustic pipeline as script practice. */
+/** One measured take, through the same SensingSession for every phase:
+    microphone always, camera only for drills whose bars it measures. */
 let phaseState = null;
+let sensing = null;                       // one session object; vision models load once
 function stopPhase() {
   if (!phaseState) return;
-  clearInterval(phaseState.audio); clearInterval(phaseState.tick);
-  phaseState.asr?.stop(); phaseState.ctx?.close(); phaseState.stream?.getTracks().forEach(t=>t.stop());
+  clearInterval(phaseState.tick);
+  if (phaseState.live) { try { sensing.stop(); } catch {} }
+  phaseState.done?.();
+  delete $('#runCard').dataset.live;
   $('#recDot').classList.remove('live'); $('#phaseClock').textContent = '';
   phaseState = null;
 }
-async function measurePhase(secs) {
-  const st = { t0: performance.now(), pitch: [], energy: [], transcript: '' };
+const waitPhase = (st, secs) => new Promise(resolve => {
+  st.done = resolve;
+  st.tick = setInterval(() => {
+    const left = secs - (performance.now() - st.t0) / 1000;
+    $('#phaseClock').textContent = left > 0 ? `${Math.ceil(left)}s` : '';
+    if (left <= 0) resolve();
+  }, 100);
+});
+
+async function measurePhase(secs, drill = null) {
+  const st = { t0: performance.now(), live: false };
   phaseState = st;
   $('#recDot').classList.add('live');
+
+  // Nothing to hear in a frame that forbids the microphone: time the phase, say so.
+  if (MIC_FORBIDDEN) {
+    $('#runCard').dataset.live = '1';
+    await waitPhase(st, secs);
+    const dur = (performance.now() - st.t0) / 1000;
+    stopPhase();
+    return { duration_s: dur };
+  }
+
+  sensing ||= new SensingSession();
+  let vision = needsCamera(drill) && visionOk;
+  if (vision && !(sensing.face && sensing.pose)) {
+    const instructions = $('#phaseNote').innerHTML;
+    $('#phaseNote').innerHTML = `<div class="note">Loading the face and body models (about 9 MB, once). They run on this device; nothing is uploaded.</div>`;
+    try { await sensing.init(); $('#phaseNote').innerHTML = instructions; }
+    catch (e) {
+      visionOk = false; vision = false;
+      $('#phaseNote').innerHTML = `<div class="note warn">The camera models would not load (${esc(String(e?.message || e).slice(0, 120))}). Drills that need the camera are off for now.</div>`;
+      renderStages(); renderDrillList();
+    }
+  }
+  if (phaseState !== st) return null;     // cancelled while loading
   try {
-    if (MIC_FORBIDDEN) throw new Error('microphone not permitted in this frame');
-    const stream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:false, autoGainControl:false } });
-    st.stream = stream; audioOk = true;
-    $('#micTag').textContent = 'mic live'; $('#micTag').classList.remove('off');
-    const ctx = new (window.AudioContext||window.webkitAudioContext)(); st.ctx = ctx;
-    // A suspended context reads zero energy forever, which scores as flawless
-    // silence rather than erroring — a wrong answer delivered confidently.
-    // Autoplay policy varies by browser, and backgrounding a tab can suspend
-    // mid-take, so resume up front and notice if it happens anyway.
-    if (ctx.state === 'suspended') { try { await ctx.resume(); } catch {} }
-    ctx.onstatechange = () => { if (ctx.state === 'suspended') st.suspended = true; };
-    const an = ctx.createAnalyser(); an.fftSize = 2048;
-    ctx.createMediaStreamSource(stream).connect(an);
-    const buf = new Float32Array(an.fftSize);
-    st.audio = setInterval(() => {
-      an.getFloatTimeDomainData(buf);
-      const e = rms(buf); st.energy.push(e);
-      st.pitch.push(e > 0.01 ? yinPitch(buf, ctx.sampleRate) : null);
-    }, 20);
-    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (SR) { const r = new SR(); r.continuous=true; r.interimResults=false; r.lang='en-US';
-      r.onresult = ev => { for (let i=ev.resultIndex;i<ev.results.length;i++) st.transcript += ' ' + ev.results[i][0].transcript; };
-      r.onerror = () => {}; try { r.start(); st.asr = r; } catch {} }
-  } catch {
+    await sensing.start(vision ? $('#camPreview') : null, { vision });
+    st.live = true; audioOk = true;
+    st.t0 = performance.now();            // the phase starts when the devices are live, not before
+    $('#runCard').dataset.live = '1';
+    $('#micTag').textContent = vision ? 'mic + camera live' : 'mic live'; $('#micTag').classList.remove('off');
+    $('#camPreview').hidden = !vision;
+  } catch (e) {
     // now we know, rather than assumed — tell the list so it stops offering
     // drills whose benchmark nothing can check
-    audioOk = false;
-    $('#micTag').textContent = MIC_FORBIDDEN ? 'mic blocked here' : 'no mic'; $('#micTag').classList.add('off');
+    if (vision) visionOk = false; else audioOk = false;
+    $('#micTag').textContent = vision ? 'no camera' : 'no mic'; $('#micTag').classList.add('off');
+    $('#phaseNote').innerHTML = `<div class="note warn">${vision ? 'The camera' : 'The microphone'} did not open (${esc(e?.name || 'refused')}), so this phase cannot be measured. ${vision ? 'Camera drills are off until you reload.' : ''}</div>`;
+    stopPhase(); $('#camPreview').hidden = true;
     renderStages(); renderDrillList();
+    return null;
   }
-  await new Promise(resolve => {
-    st.tick = setInterval(() => {
-      const left = secs - (performance.now() - st.t0)/1000;
-      $('#phaseClock').textContent = left > 0 ? `${Math.ceil(left)}s` : '';
-      if (left <= 0) { resolve(); }
-    }, 100);
-  });
-  const dur = (performance.now() - st.t0)/1000;
-  const spoken = st.transcript.trim();
-  const dead = st.suspended || (st.energy.length > 20 && st.energy.every(e => e < 0.0005));
+  await waitPhase(st, secs);
+  if (phaseState !== st) return null;     // cancelled mid-phase
+  const dead = sensing.audioDead();
+  const t = sensing.stop(); st.live = false;
   stopPhase();
+  $('#camPreview').hidden = true;
   if (dead) {
     $('#phaseNote').innerHTML = `<div class="note bad">The audio stream went silent for that phase — the browser suspended it, or nothing reached the microphone. Measuring it would be inventing numbers, so this phase is void. Run it again.</div>`;
     return null;
   }
-  return {
-    wpm: spoken ? wordsPerMinute(spoken, dur) : null,
-    filler_density: spoken ? fillerDensity(spoken) : null,
-    hedge_density: spoken ? hedgeDensity(spoken) : null,
-    pitch_semitone_sd: st.pitch.length ? pitchSemitoneSD(st.pitch) : null,
-    terminal_pitch_slope: st.pitch.length ? terminalPitchSlope(st.pitch, 20) : null,
-    silence_ratio: st.energy.length ? silenceProfile(st.energy, 20).silence_ratio : null,
-    duration_s: dur,
-  };
+  if (vision && t.face_seen_share < 0.5) {
+    $('#phaseNote').innerHTML = `<div class="note warn">The camera saw your face in only ${Math.round(t.face_seen_share * 100)}% of frames, so face and gaze were not measured for this phase. Sit square to the lens, lit from the front.</div>`;
+  }
+  return t;
 }
 
 renderStages(); renderDrillList();

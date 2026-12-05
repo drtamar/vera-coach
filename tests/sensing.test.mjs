@@ -204,6 +204,76 @@ function body({ wristY = 0.55, x = 0.5, shoulderY = 0.4 } = {}) {
   t('AU: a flat low track is zero events', auEvents([bs(0.1), bs(0.1)], 'au12_smile') === 0);
 }
 
+/* ---------- the session summary: timestamps, windows, honesty about absence ---------- */
+{
+  const { summarize, frameInterval, MIN_SEEN_SHARE } = await import('../app/sensing/pipeline.mjs');
+  const { restartCount, speechOnsetIndex, median } = await import('../app/sensing/audio.mjs');
+
+  // restarts: announced restarts only, no double counting, no ordinary English
+  t('restarts: three announced restarts count three',
+    restartCount('Okay, let me try that again. Scratch that. Let me start over.') === 3);
+  t('restarts: "let me try that again" is one restart, not two', restartCount('let me try that again') === 1);
+  t('restarts: ordinary sentences are not restarts',
+    restartCount('Let me start with the numbers. We start again tomorrow. Starting over in a new city.') === 0);
+  t('restarts: case and punctuation do not matter', restartCount('SCRATCH—THAT!') === 1);
+
+  // onset: one loud frame is not speech
+  const click = [0, 0.9, 0, 0, 0, ...Array(10).fill(0.05)];
+  t('onset: a single loud frame (a click) is not the start of speech', speechOnsetIndex(click, 20) === 5, String(speechOnsetIndex(click, 20)));
+  t('onset: never speaking is -1', speechOnsetIndex(Array(50).fill(0.001), 20) === -1);
+  t('median: ignores non-finite values', median([5, NaN, 1, 3, null]) === 3);
+  t('frame interval: measured from timestamps', frameInterval([0, 80, 160, 241, 320]) === 80);
+
+  const track = (n, ms, f) => Array.from({ length: n }, (_, i) => f(i, i * ms));
+  const empty = () => ({ at: [], ear: [], onLens: [], irisOffset: [], headPose: [], blendshapes: [] });
+  // 60 s of audio: 1.5 s silent, then speaking
+  const audio = { at: track(3000, 20, (i, at) => at), energy: track(3000, 20, (i, at) => (at >= 1500 ? 0.06 : 0.001)),
+                  pitchHz: track(3000, 20, (i, at) => (at >= 1500 ? 200 : null)) };
+  const base = { audio, face: empty(), loop: { at: [] }, pose: { at: [], lm: [] },
+                 words: [{ at: 5000, text: 'um so let me try that again' }, { at: 40000, text: 'here is the plan for today and tomorrow' }] };
+
+  const a = summarize(base);
+  t('summary: onset after 1.5 s of silence is 1.5 s', Math.abs(a.speech_onset_latency_s - 1.5) < 0.03, String(a.speech_onset_latency_s));
+  t('summary: restarts counted from the words', a.restarts === 1);
+  t('summary: duration from timestamps', Math.abs(a.duration_s - 59.98) < 0.05, String(a.duration_s));
+  t('summary: no vision metrics when vision is off', !('gaze_fixation_ratio' in a));
+  const w = summarize(base, { from: 20000, to: 60000 });
+  t('summary: a window sees only its own words', w.restarts === 0 && Math.abs(w.wpm - 8 / (w.duration_s / 60)) < 0.01, JSON.stringify([w.restarts, w.wpm]));
+  t('summary: onset is measured from the window start', w.speech_onset_latency_s === 0, String(w.speech_onset_latency_s));
+  const noAsr = summarize(base, { asr: false });
+  t('summary: without a recogniser every word metric is unknown, not zero',
+    ['wpm', 'filler_density', 'hedge_density', 'restarts', 'apology_phrases'].every(k => noAsr[k] === null));
+  const silentWords = summarize({ ...base, words: [] });
+  t('summary: no words recognised is unknown, not "zero fillers"', silentWords.filler_density === null && silentWords.restarts === null);
+
+  // vision: the frame-rate bug. Detection at 80 ms/frame, 18 blinks a minute.
+  const frames = 750;                                 // 60 s at 80 ms
+  const blinkEvery = Math.round(60000 / 18 / 80);     // frames between blinks
+  const face = { at: track(frames, 80, (i, at) => at), ear: track(frames, 80, i => (i % blinkEvery === 0 ? 0.1 : 0.3)),
+                 onLens: track(frames, 80, i => i % 4 !== 0), irisOffset: track(frames, 80, () => ({ x: 0, y: 0 })),
+                 headPose: track(frames, 80, i => ({ yaw: 0, pitch: 0, roll: i < frames - 1 ? 8 : 40 })),
+                 blendshapes: track(frames, 80, () => []) };
+  const loop = { at: face.at.slice() };
+  const v = summarize({ ...base, face, loop, pose: { at: loop.at, lm: Array(frames).fill(null) } }, { vision: true });
+  t('vision: blink rate uses the measured frame interval (18/min at 80 ms frames)', Math.abs(v.blink_rate - 18) < 1, String(v.blink_rate));
+  t('vision: the old fixed 33 ms assumption would have said ~44/min', Math.abs(blinkRate(face.ear, 33) - 18) > 20, String(blinkRate(face.ear, 33)));
+  t('vision: head tilt is the typical frame, not the last one', v.head_tilt_angle === 8, String(v.head_tilt_angle));
+  t('vision: gaze over every attempted frame', Math.abs(v.gaze_fixation_ratio - 0.75) < 0.01, String(v.gaze_fixation_ratio));
+  t('vision: no body seen means no body metrics, not zeros', !('truth_plane_occupancy' in v) && v.body_seen_share === 0);
+
+  // a face found in only 40% of frames: say nothing about the face
+  const half = { ...face };
+  for (const k of Object.keys(half)) half[k] = face[k].filter((_, i) => i % 5 < 2);
+  const h = summarize({ ...base, face: half, loop, pose: { at: loop.at, lm: Array(frames).fill(null) } }, { vision: true });
+  t(`vision: under ${MIN_SEEN_SHARE * 100}% of frames with a face, face metrics are not measured`,
+    !('gaze_fixation_ratio' in h) && !('blink_rate' in h) && Math.abs(h.face_seen_share - 0.4) < 0.01, JSON.stringify(h));
+  // a face in 80% of frames: the missing 20% count as off the lens
+  const most = { ...face, onLens: face.onLens.map(() => true) };
+  for (const k of Object.keys(most)) most[k] = most[k].filter((_, i) => i % 5 !== 0);
+  const m = summarize({ ...base, face: most, loop, pose: { at: loop.at, lm: Array(frames).fill(null) } }, { vision: true });
+  t('vision: frames with no face count as looking away', Math.abs(m.gaze_fixation_ratio - 0.8) < 0.01, String(m.gaze_fixation_ratio));
+}
+
 console.log(pass.map(s => '  PASS  ' + s).join('\n'));
 if (fail.length) console.log('\n' + fail.map(s => '  FAIL  ' + s).join('\n'));
 console.log(`\n${pass.length} passed, ${fail.length} failed`);

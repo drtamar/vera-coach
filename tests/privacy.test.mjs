@@ -74,45 +74,47 @@ const MEDIA  = /\b(MediaStream|MediaRecorder|captureStream|toDataURL|toBlob|getI
     !/MediaStream|videoEl|getUserMedia|Float32Array|ImageData/.test(readFileSync(join(ROOT,'server','llm.mjs'),'utf8')));
 }
 
-/* ---------- 3. the telemetry vector carries numbers only ---------- */
+/* ---------- 3. the telemetry vector carries numbers only (static) ----------
+   summarize() is the one function every number leaves through. */
 {
   const src = readFileSync(join(ROOT, 'app', 'sensing', 'pipeline.mjs'), 'utf8');
-  const body = src.slice(src.indexOf('telemetry()'));
-  const forbidden = ['this.stream', 'videoEl', 'srcObject', 'buf,', 'blob', 'dataUrl', 'base64'];
-  for (const token of forbidden) {
-    t(`telemetry(): does not return '${token}'`, !body.includes(token));
+  const start = src.indexOf('export function summarize'), end = src.indexOf('const emptyTracks');
+  t('summarize(): found and bounded', start > 0 && end > start);
+  const body = src.slice(start, end);
+  for (const token of ['stream', 'videoEl', 'srcObject', 'buf', 'blob', 'dataUrl', 'base64']) {
+    t(`summarize(): never touches '${token}'`, !new RegExp(`\\b${token}\\b`).test(body));
   }
-  // The transcript is CONSUMED to derive numbers (wpm, filler_density) but must
-  // never itself be a returned value. Match direct assignment and shorthand only,
-  // not the function arguments those metrics are computed from.
-  const ret = body.split('return {')[1] || '';
-  t('telemetry(): transcript is never a returned value',
-    !/^\s*[\w_]+:\s*this\.transcript\s*[,}]/m.test(ret) && !/^\s*transcript\s*[,}]/m.test(ret),
-    'raw transcript must stay on device');
-  t('telemetry(): transcript is used only as an argument to metric functions',
-    (ret.match(/this\.transcript/g) || []).every((_, i) =>
-      /\w+\(\s*this\.transcript/.test(ret.split('this.transcript')[i] + 'this.transcript')));
+  // The words are CONSUMED to derive numbers (wpm, filler_density) but must
+  // never be a returned value: they appear only as arguments to metric functions.
+  t('summarize(): words are never assigned to an output field',
+    !/^\s*[\w_]+:\s*(text|spoken)\s*[,}]/m.test(body) && !/out\.[\w_]+\s*=\s*(text|spoken)\b/.test(body));
+  const uses = [...body.matchAll(/\bspoken\b/g)].map(m => ({ before: body.slice(m.index - 6, m.index), after: body.slice(m.index + 6, m.index + 8) }));
+  const odd = uses.filter(u => !(/const $/.test(u.before) || /\($/.test(u.before) || /^ \?/.test(u.after)));
+  t('summarize(): words appear only as a test or a metric-function argument', uses.length > 3 && odd.length === 0, JSON.stringify(odd));
 }
 
-/* ---------- 4. runtime shape: every field is a number, boolean or null ---------- */
+/* ---------- 4. runtime shape: the REAL summarize(), every field a number or null ----------
+   Not a hand-written sample: the function the browser session returns through,
+   fed synthetic tracks that include a transcript it must consume and not return. */
 {
-  // reproduce the telemetry contract without a browser
-  const sample = {
-    gaze_fixation_ratio: 0.72, blink_rate: 18, truth_plane_occupancy: 0.5,
-    head_tilt_angle: 7, wpm: 140, pitch_semitone_sd: 3.1,
-    terminal_pitch_slope: -0.8, filler_density: 0.009,
-    hedge_density: 0, apology_phrases: 0, horizontal_eye_deviation_deg: 0.9,
-    head_yaw_deviation_deg: 2, torso_lateral_displacement_cm: 1.1,
-    clavicular_rise_mm: 3, au12_smile_events: 2, brow_flash_rate: 3,
-    facial_grimace_events: 0, hands_below_frame_events: 0, silence_ratio: 0.17,
-    freezes: 0, speech_onset_latency_s: 1.2, restarts: 0, duration_s: 45,
-    _asr_available: true,
+  const { summarize } = await import('../app/sensing/pipeline.mjs');
+  const n = 1500, secret = 'my bank pin is four four one two';
+  const tracks = {
+    audio: { at: Array.from({ length: n }, (_, i) => i * 20), energy: Array.from({ length: n }, (_, i) => (i % 50 < 35 ? 0.05 : 0.001)),
+             pitchHz: Array.from({ length: n }, (_, i) => (i % 50 < 35 ? 180 + 20 * Math.sin(i / 9) : null)) },
+    face: { at: [], ear: [], onLens: [], irisOffset: [], headPose: [], blendshapes: [] },
+    loop: { at: Array.from({ length: 300 }, (_, i) => i * 100) },
+    pose: { at: Array.from({ length: 300 }, (_, i) => i * 100), lm: Array(300).fill(null) },
+    words: [{ at: 4000, text: 'so um here is the thing' }, { at: 9000, text: secret }],
   };
-  const bad = Object.entries(sample).filter(([, v]) =>
-    !(typeof v === 'number' || typeof v === 'boolean' || v === null));
-  t('shape: every telemetry field is a number, boolean or null', bad.length === 0, JSON.stringify(bad));
-  t('shape: JSON round-trip is lossless and media-free',
-    JSON.stringify(sample).length < 700 && !JSON.stringify(sample).includes('data:'));
+  for (const vision of [false, true]) {
+    const out = summarize(tracks, { vision });
+    const bad = Object.entries(out).filter(([, v]) => !(typeof v === 'number' || v === null));
+    t(`shape (vision ${vision}): every field is a number or null`, bad.length === 0, JSON.stringify(bad));
+    const json = JSON.stringify(out);
+    t(`shape (vision ${vision}): no word of the transcript is returned`, !/pin|bank|thing/.test(json));
+    t(`shape (vision ${vision}): small and media-free`, json.length < 900 && !json.includes('data:') && !json.includes('['), String(json.length));
+  }
 }
 
 /* ---------- 5. the result code: the only thing that crosses to the coach ----------

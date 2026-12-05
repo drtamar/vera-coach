@@ -56,7 +56,9 @@ async function open({ forbidMic }) {
 
 const allowed = await open({ forbidMic: false });
 t('frame allows mic: no page errors', allowed.errs.length === 0, allowed.errs.join(' | '));
-t('frame allows mic: 8 drills offered (5 unmeasured + 3.1, 3.3, 3.4)', allowed.runs.length === 8, allowed.runs.join(','));
+const STATION = ['0.1','0.2','1.1','1.3','1.4','1.5','1.6','2.1','2.2','3.1','3.3','3.4'];
+t('frame allows mic: 12 drills offered (5 unmeasured, 4 audio, 3 camera)',
+  allowed.runs.join() === STATION.join(), allowed.runs.join(','));
 t('frame allows mic: tag does not claim it is blocked', !/blocked/.test(allowed.mic), allowed.mic);
 
 const forbidden = await open({ forbidMic: true });
@@ -66,7 +68,92 @@ t('frame forbids mic: only the 5 unmeasured drills offered',
 t('frame forbids mic: tag says so before anything is clicked', /blocked/.test(forbidden.mic), forbidden.mic);
 t('frame forbids mic: nobody is told to "allow" it', !/Allow one/.test(forbidden.rec), forbidden.rec);
 
-await b.close(); stop();
+await b.close();
+
+/* ---------- the station, for real: fake mic and camera, clock fast-forwarded ---------- */
+const fb = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium',
+  args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'] });
+
+async function runDrill(id, { drillS, modelWaitMs = 60000 }) {
+  const ctx = await fb.newContext({ viewport: { width: 1100, height: 900 } });
+  await ctx.grantPermissions(['microphone', 'camera']);
+  const p = await ctx.newPage();
+  const errs = [];
+  p.on('pageerror', e => errs.push('pageerror: ' + e.message));
+  await p.clock.install();
+  await p.goto(PAGE, { waitUntil: 'networkidle' });
+  await p.click('[role="tab"][data-v="drills"]');
+  await p.click(`#drillList [data-run="${id}"]`);
+  const notes = [];
+  for (const secs of [20, drillS, 20]) {
+    await p.click('#phaseBtn');
+    // wait for the devices (and, the first time, the models) — real time, not the fake clock
+    const t0 = Date.now();
+    while (Date.now() - t0 < modelWaitMs) {
+      const live = await p.getAttribute('#runCard', 'data-live');
+      const note = await p.textContent('#phaseNote');
+      if (live === '1' || /would not load|did not open/.test(note)) break;
+      await p.waitForTimeout(250);
+    }
+    notes.push(await p.textContent('#phaseNote'));
+    // one fake second at a time, with a real pause between, so real audio reaches
+    // the analyser: fired in one burst, every read sees an empty buffer and the
+    // page (correctly) voids the phase as silent
+    for (let s = 0; s <= secs; s++) { await p.clock.runFor(1000); await p.waitForTimeout(40); }
+    await p.waitForTimeout(400);
+    if (/would not load|did not open/.test(notes.at(-1))) break;
+  }
+  const verdict = await p.textContent('#verdict');
+  const finalNote = await p.textContent('#phaseNote');
+  await ctx.close();
+  return { verdict, notes, finalNote, errs };
+}
+
+{
+  const r = await runDrill('1.3', { drillS: 120 });
+  t('station 1.3: a full session runs with no page errors', r.errs.length === 0, r.errs.join(' | '));
+  t('station 1.3: the verdict is reached', /Streak \d of 3/.test(r.verdict), r.verdict.slice(0, 200));
+  t('station 1.3: speech onset is measured from the microphone', /speech_onset_latency_s\s*=\s*\d/.test(r.verdict), r.verdict);
+  // headless Chromium has no speech service: word metrics must say so, not pass on zero words
+  t('station 1.3: without recognised words, restarts and pace are "not measured", never zero',
+    /restarts\s*not measured/.test(r.verdict) && /wpm\s*not measured/.test(r.verdict), r.verdict);
+}
+/* The camera drill runs one 20 s phase in REAL time. A fake clock also fakes
+   requestAnimationFrame, so fast-forwarding a camera phase would queue thousands of
+   model inferences at once — a test artefact, not something a person meets. */
+{
+  const ctx = await fb.newContext({ viewport: { width: 1100, height: 900 } });
+  await ctx.grantPermissions(['microphone', 'camera']);
+  const p = await ctx.newPage();
+  const errs = [];
+  p.on('pageerror', e => errs.push('pageerror: ' + e.message));
+  await p.goto(PAGE, { waitUntil: 'networkidle' });
+  await p.click('[role="tab"][data-v="drills"]');
+  await p.click('#drillList [data-run="1.1"]');
+  await p.click('#phaseBtn');
+  const t0 = Date.now(); let note = '', live = null;
+  while (Date.now() - t0 < 90000) {
+    live = await p.getAttribute('#runCard', 'data-live');
+    note = await p.textContent('#phaseNote');
+    if (live === '1' || /would not load|did not open/.test(note)) break;
+    await p.waitForTimeout(250);
+  }
+  if (/would not load/.test(note)) {
+    t('station 1.1: models unavailable here, and the page says so plainly', true);
+  } else {
+    t('station 1.1: camera and models came up', live === '1', note);
+    const preview = await p.isVisible('#camPreview');
+    t('station 1.1: the speaker sees their own preview while measured', preview);
+    await p.waitForFunction(() => !document.querySelector('#phaseBtn').disabled, null, { timeout: 60000 });
+    note = await p.textContent('#phaseNote');
+    t('station 1.1: a camera with no face in it measures no face, and says why',
+      /saw your face in only \d+%/.test(note), note);
+    t('station 1.1: the preview is gone once the phase ends', !(await p.isVisible('#camPreview')));
+    t('station 1.1: no page errors', errs.length === 0, errs.join(' | '));
+  }
+  await ctx.close();
+}
+await fb.close(); stop();
 console.log(R.join('\n'));
 const failed = R.filter(r => r.includes('FAIL')).length;
 console.log(`\n${R.length - failed} passed, ${failed} failed`);

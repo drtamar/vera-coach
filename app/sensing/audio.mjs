@@ -181,3 +181,58 @@ export function apologyCount(transcript) {
 export function negativeEchoes(transcript, loadedTerms) {
   return phraseCount(transcript, loadedTerms.map(t => t.toLowerCase()));
 }
+
+/**
+ * Explicit restarts: the speaker abandons what they were saying and announces
+ * they are beginning again. Drill 1.3 forbids exactly this.
+ *
+ * Matched as non-overlapping phrases, longest first, so "let me try that again"
+ * is one restart rather than two. Phrases that also open ordinary sentences
+ * ("let me start with…", "we start again tomorrow", "starting over in a new
+ * city") are left out on purpose: a false
+ * positive here fails a bar of `== 0`. The cost is that a silent restart — a
+ * pause and a fresh sentence with no announcement — is not counted. That is a
+ * real limit of reading words, not sound, and is documented as one.
+ */
+export const RESTART_PHRASES = [
+  'let me try that again', 'let me say that again', 'let me say that differently',
+  'let me rephrase that', 'let me rephrase', 'let me redo that', 'can i redo that',
+  'let me try again', 'let me start over', 'let me start again', "i'll start over",
+  "i'll start again", "let's start over", "let's start again", 'try that again',
+  'scratch that', 'take two',
+];
+export function restartCount(transcript) {
+  if (typeof transcript !== 'string') return null;
+  const t = ' ' + transcript.toLowerCase().replace(/[^a-z'\s]/g, ' ').replace(/\s+/g, ' ') + ' ';
+  const alts = [...RESTART_PHRASES].sort((a, b) => b.length - a.length)
+    .map(p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  return (t.match(new RegExp(`(?<=\\s)(?:${alts})(?=\\s)`, 'g')) || []).length;
+}
+
+/**
+ * Index of the first frame of the first voiced run at least `minRunMs` long.
+ * One loud frame — a click, a chair, a breath into the mic — is not speech, so a
+ * single-frame threshold would report an onset before the speaker said anything.
+ */
+export function speechOnsetIndex(energyTrack, frameMs = 20, { floor = 0.02, minRunMs = 100 } = {}) {
+  const need = Math.max(1, Math.ceil(minRunMs / frameMs));
+  let run = 0;
+  for (let i = 0; i < energyTrack.length; i++) {
+    run = energyTrack[i] > floor ? run + 1 : 0;
+    if (run >= need) return i - need + 1;
+  }
+  return -1;
+}
+
+/** Median of the finite values, or null. */
+export function median(values) {
+  const v = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!v.length) return null;
+  const m = v.length >> 1;
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+}
+
+/** Median voiced pitch in semitones — the reference a later phase is compared with. */
+export function pitchMedianSemitones(hzTrack) {
+  return median(hzTrack.filter(h => h > 0).map(hzToSemitones));
+}
