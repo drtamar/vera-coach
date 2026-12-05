@@ -36,20 +36,27 @@ all ran on a local server:
       viewers to "allow" a microphone the frame forbids. Fixed: the studio reads the frame's
       policy before rendering, offers only the 5 unmeasured drills there, and says why.
       `tests/studio.test.mjs` runs the page under both policies and fails on the old build.
-- [ ] **In the published artifact, 0 measured drills are runnable.** Locally, 8 of 21 (5
-      unmeasured + 3.1, 3.3, 3.4).
-- [ ] **The vision half cannot ship as an artifact at all** — the models are refused, and the
-      camera with them. 8 drills and 3 of 7 live cues (`lens_contact_lost`, `hands_dropped`,
-      `excessive_sway`) depend on it.
-- [ ] **Decide where sensing runs.** Not a code question. The options, each a real trade:
-      a self-hosted page (e.g. GitHub Pages from this public repo) gets camera, mic and models
-      but loses the subscription-backed coach, which exists only inside claude.ai; the artifact
-      keeps the coach but can only ever hear words; a split runs sensing locally or self-hosted
-      and carries numbers, never media, into the artifact.
+- [x] **Decide where sensing runs.** Decided 2026-12-05: **the split.** The same studio page
+      is the **station** wherever the frame allows a microphone (locally with `npm run studio`,
+      or GitHub Pages) and the **coach** inside claude.ai. The station measures and gives a
+      result code; the coach imports it, records the session and reviews it through the
+      subscription. Only numbers cross, plus the words if the speaker ticks a box. See
+      `app/coaching/transfer.mjs`.
+- [x] **The vision half runs** — on the station, not in the artifact. Models load from their
+      own hosts there; a 1.1 phase runs real MediaPipe models on a camera in the browser suite.
+- [x] **Station: 16 of 21 drills runnable** (from 8). Coach: the 5 unmeasured run in place, and
+      each of the other 11 links to the station and is imported back.
+- [ ] **Turn on GitHub Pages** — one click, only you can make it: repository Settings → Pages →
+      *Deploy from a branch* → `main` / `(root)` → Save. The coach already links to
+      `https://drtamar.github.io/vera-coach/studio/index.html`; until then that link 404s and
+      the station runs locally. (Enabling it from this session was refused by the proxy.)
+- [ ] **The 3 camera live cues still never fire** — `lens_contact_lost`, `hands_dropped`,
+      `excessive_sway`. Drill phases now use the camera; the Practice take's live-coaching loop
+      is still audio-only.
 
-## 2. Blocking — metrics nothing computes
+## 2. Metrics nothing computes — 8 of 10 now built
 
-`measurePhase()` returns seven metrics. Ten more appear in graduation predicates and are
+`measurePhase()` returned seven metrics. Ten more appear in graduation predicates and were
 never produced, so those drills would fail forever with "not measured".
 
 **This was a live bug until this audit** — those five drills were offered with a Run button.
@@ -57,18 +64,22 @@ never produced, so those drills would fail forever with "not measured".
 code *actually computes it*. Fixed: it now takes the measured set, and the five drills say
 which metric is missing instead of inviting a run that cannot be passed.
 
-- [ ] `speech_onset_latency_s`, `restarts` → unblocks **1.3 Yap Protocol**
-- [ ] `word_count_reduction` → unblocks **3.2 Pasta-Sauce** (needs the three-round structure)
-- [ ] `scroll_lead_s`, `tempo_variance_wpm` → unblocks **4.2 Three-Speed Cadence**
-- [ ] `bridge_latency_s`, `pitch_spike_ratio`, `negative_word_echoes` → unblocks **5.1 ABC Bridging**
-- [ ] `vocal_energy_decay`, `conclusion_timing_error_s` → unblocks **5.3 Accordion Energy**
+- [x] `speech_onset_latency_s`, `restarts` → **1.3 Yap Protocol** runnable
+- [x] `word_count_reduction` → **3.2 Pasta-Sauce** runnable, with the three-round structure
+- [ ] `scroll_lead_s`, `tempo_variance_wpm` → **4.2 Three-Speed Cadence** still blocked.
+      `scroll_lead_s` needs word-level timestamps, which Web Speech does not give. Building
+      `tempo_variance_wpm` alone unlocks nothing, so it waits.
+- [x] `bridge_latency_s`, `pitch_spike_ratio`, `negative_word_echoes` → **5.1 ABC Bridging** runnable
+- [x] `vocal_energy_decay`, `conclusion_timing_error_s` → **5.3 Accordion Energy** runnable
+- [x] `pitch_baseline_shift` (not in the original ten) → with the camera, **1.2 Second Circle** runnable
 
-All ten are audio-derivable; none needs the camera. But "audio" splits in two now (§1):
-`restarts`, `negative_word_echoes`, `word_count_reduction`, and approximately
-`speech_onset_latency_s`, `bridge_latency_s`, `tempo_variance_wpm` and
-`conclusion_timing_error_s`, come from words and their arrival times, so `dictation` could
-produce them inside the artifact. `pitch_spike_ratio` and `vocal_energy_decay` need the sound
-itself, and only exist where the page holds the microphone.
+Each is defined in `app/coaching/protocols.mjs`, with the choices the source leaves open
+recorded in `docs/PROVENANCE.md`. Every timing that depends on speech recognition is an upper
+bound and errs toward failing.
+
+**Still blocked, each by one named metric:** 2.3 (`eye_flash_clean_events`), 4.1
+(`transcription_stumbles`), 4.2 (`scroll_lead_s`), 4.3 (`reflection_glance_duration_s`),
+5.2 (`recovery_pause_s`, plus disruption injection, §3).
 
 ## 3. Unbuilt mechanics the drills depend on
 
@@ -95,10 +106,14 @@ Built, tested against fakes, never once exercised for real:
 - [ ] **No authenticated API request has ever completed.** Generation and research are covered
       against an injected fake for every failure path; no real call has been made.
       `npm run connect -- --verify` is free and settles it in seconds.
-- [ ] **`pipeline.mjs` has never seen a real camera.** Half-closed on 2026-12-05: on a local
-      server, the runtime loaded from same-origin WASM, built FaceLandmarker from a
-      same-origin model and ran inference on a browser's synthetic camera frames. A real face
-      in front of a real lens is still unchecked.
+- [ ] **`pipeline.mjs` has never seen a real face.** The studio now runs it in drill phases;
+      the browser suite loads the real models and processes a browser's synthetic camera, which
+      has no face, and checks the page reports that honestly. A real face in front of a real
+      lens is still unchecked, and only you can do it.
+- [x] **Three measurement bugs found while wiring the camera, each fixed with a failing
+      fixture:** `restarts` was hard-coded to 0 (silently passing 1.3's `== 0` bar); blink rate
+      and hands-below-frame assumed 33 ms frames (an 80 ms reality reads 18 blinks/min as ~44);
+      head tilt was the last frame's, not the typical one.
 - [x] **The pose model URL pointed at an object that does not exist** (`NoSuchKey`): the
       camera pipeline would have failed the instant anyone ran it. Fixed, and
       `tests/assets.test.mjs` now fetches every remote asset the pipeline names and fails on

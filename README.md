@@ -110,7 +110,9 @@ works while pruning the inert ones.
 `tests/privacy.test.mjs` statically asserts that no sensing module contains network egress,
 that no module anywhere combines media access with a network call (including `server/`, the
 half that *will* make network calls), and that the telemetry vector carries nothing but
-numbers. It is the one test that must never be allowed to fail.
+numbers — exercising the real `summarize()` with a transcript it must consume and never
+return, and the result code that carries a session to the coach. It is the one test that
+must never be allowed to fail.
 
 Face landmarking touches biometric handling under BIPA and GDPR. On-device processing answers
 most of it; explicit recording consent and a plain data statement are still required before
@@ -207,9 +209,27 @@ faces users.
 ## Studio
 
 ```bash
-npm run studio             # http://127.0.0.1:4173/studio/
-npm run studio:build       # flatten for publishing
+npm run studio             # http://127.0.0.1:4173/studio/index.html — the station
+npm run studio:build       # flatten for publishing as the coach
 ```
+
+### Station and coach
+
+One page, two roles, because no single place can hold both halves. A claude.ai artifact
+frame grants **neither camera nor microphone** (probed in the real viewer, `MISSING.md` §1),
+and the coach that runs on your Claude subscription exists **only** inside claude.ai.
+
+- **Station**: this page anywhere the frame allows a microphone, locally or at
+  `https://drtamar.github.io/vera-coach/studio/index.html` once Pages is on. It holds the
+  camera and microphone, runs the drill, and gives you a **result code**.
+- **Coach**: the same page published in claude.ai. Paste the code under *Drills → Bring in a
+  result*; it records the session (streak, graduation, the learning model) and the coach
+  reviews it. Each measured drill there links to the station, opened on that drill.
+
+Only numbers cross: a code holds no audio, no frames, and no words unless you tick
+*Include the words I said*. A damaged code is refused, values no real measurement could
+produce are dropped and named, and a code counts once. A code can be typed by hand, so it is
+a record of practice, not proof of it.
 
 The product UI, four sections:
 
@@ -236,10 +256,8 @@ Published it needs the `sample` capability for the chat and the coaching. **Ever
 works without it** — script writing by hand, the prompter, pace telemetry, drills and the
 bench all run with no model access at all, and the page says so rather than offering dead
 buttons. The microphone is likewise a bonus — and **the published artifact never has one.**
-Probed in the real viewer, a claude.ai artifact frame permits neither microphone nor camera,
-and neither is a capability an artifact can ask for (see `MISSING.md` §1). The studio reads
-that policy up front: in an artifact it measures pace from the clock, offers only the drills
-that need no measuring, and says why. Run locally (`npm run studio`), it hears you.
+The studio reads the frame's policy up front: in claude.ai it is the coach and sends you to
+the station to be measured; anywhere else it is the station and hears you.
 
 The script lives in browser storage only — per viewer, not synced, not visible to anyone
 else. There is a Copy button because that is a real limitation, not a detail.
@@ -257,11 +275,12 @@ is what lets day-to-day variance cancel instead of being credited to the drill. 
 only afterwards would produce a number that looks like evidence and is not, and a run without
 a baseline says plainly that nothing was learned from it.
 
-Eight of the twenty-one drills run today with a microphone — locally, where the page holds
-one: five that need no measuring, plus 3.1, 3.3 and 3.4. Five more would run on a microphone
-alone once their metrics exist (`MISSING.md` §2). The other eight are gated on gaze, gesture
-placement or sway, and say so rather than letting you practise against a bar nothing is
-checking. In the published artifact, only the five unmeasured drills run. Capability is assumed optimistically and downgraded on a real failure —
+Sixteen of the twenty-one drills run on the station: five that need no measuring, seven on
+the microphone (1.3, 3.1–3.4, 5.1, 5.3) and four that need the camera too (1.1, 1.2, 2.1,
+2.2). Five protocol drills script the phase itself — a 3-2-1 countdown, three shrinking
+rounds, a hostile question spoken aloud, a "conclude in sixty seconds" cue — and measure from
+windows of the same session (`app/coaching/protocols.mjs`). The last five are blocked, each by
+one named metric, and say so rather than letting you practise against a bar nothing checks. Capability is assumed optimistically and downgraded on a real failure —
 starting pessimistic hid eight runnable drills from someone who had simply not been asked for
 a microphone yet.
 
@@ -345,12 +364,14 @@ npm test            # all suites; the browser suite skips if playwright is absen
 npm i && npm test   # includes the on-ramp browser suite
 ```
 
-541 tests: scoring and learning (77), sensing against synthesized ground truth (65), the
-privacy invariant (36), every remote asset the camera pipeline loads actually exists (7),
-tool schemas (21), the live cue governor (33), drill sessions (38),
-voice and personas (48), auth and platform gating (51), drill generation (58), technique
-research (45), real-SDK integration (10), the sandbox in a real browser (24), on-ramp UI (21), and the studio under both frame
-policies — microphone allowed and forbidden (7).
+679 tests: scoring and learning (77), sensing against synthesized ground truth (88), the
+privacy invariant (49), every remote asset the camera pipeline loads actually exists (7),
+tool schemas (21), the live cue governor (33), drill sessions (41), result codes (36), drill
+protocols on a virtual clock (39), voice and personas (48), auth and platform gating (51),
+drill generation (58), technique research (45), real-SDK integration (10), the sandbox in a
+real browser (24), on-ramp UI (21), and the studio in a real browser (31): both frame
+policies, a full station session on a fake microphone, a camera phase with the real models,
+and a station code imported into the coach.
 
 The integration suite puts the actual SDK in the path and inspects what reaches the wire,
 because every other suite injects a fake client and therefore validates this project's
@@ -364,18 +385,20 @@ source cannot produce a usable drill.
 ## Status
 
 Working and tested: the drill registry, sensing arithmetic, scoring, all three learning
-tiers, tool schemas, and the beginner on-ramp UI.
+tiers, tool schemas, the beginner on-ramp, and the studio as station and coach.
 
-Not yet done:
+Not yet done (the full list is `MISSING.md`):
 
-- **`app/sensing/pipeline.mjs` has never run against a real camera.** The metric arithmetic
-  is thoroughly tested; the MediaPipe wiring is not.
+- **No real face or voice has been measured.** The camera pipeline runs real models on a
+  browser's synthetic camera, and drill sessions run on a fake microphone; a person in front of
+  a lens is the one check only you can do.
+- **GitHub Pages is not switched on**, so the station is local-only until it is (one click:
+  Settings → Pages → `main` / root).
 - **Neither generation nor research has completed a real request.** The path is verified as
   far as the network — the real SDK accepts the request body, every documented parameter
   survives onto the wire, and a genuine 401 classifies correctly — but no authenticated call
   has been made. `npm run smoke` makes two real requests when you have a credential; it is
   the only thing here that spends money and refuses to run without `VERA_LIVE=1`.
-- **There is no UI for stages 1–5.** The on-ramp is the only interface.
 
 ## Honesty
 
