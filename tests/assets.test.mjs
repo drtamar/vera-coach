@@ -45,6 +45,25 @@ for (const [name, url] of Object.entries(urls)) {
   if (name.endsWith('Model')) t(`${name} is not an XML error page`, !/xml/i.test(r.type), r.type);
 }
 
+/* The station the coach links to: the studio page and the modules it imports, as the CDN
+   serves them. A wrong content type here (text/plain for the page, say) breaks the station
+   for everyone even though every file "exists". */
+{
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(new URL('../studio/index.html', import.meta.url), 'utf8');
+  const station = /const STATION_URL = '([^']+)'/.exec(src)?.[1];
+  t('station: the coach names a station URL', !!station);
+  if (station) {
+    const base = station.replace(/studio\/index\.html$/, '');
+    for (const [path, type] of [['studio/index.html', /html/], ['app/sensing/pipeline.mjs', /javascript/],
+                                ['app/coaching/transfer.mjs', /javascript/], ['registry/prompts.json', /json/]]) {
+      let r;
+      try { r = await probe(base + path); } catch (e) { t(`station serves ${path}`, false, String(e)); continue; }
+      t(`station serves ${path} as ${type.source}`, (r.status === 200 || r.status === 206) && type.test(r.type), `HTTP ${r.status} ${r.type}`);
+    }
+  }
+}
+
 console.log(pass.map(s => '  PASS  ' + s).join('\n'));
 if (fail.length) console.log('\n' + fail.map(s => '  FAIL  ' + s).join('\n'));
 console.log(`\n${pass.length} passed, ${fail.length} failed`);

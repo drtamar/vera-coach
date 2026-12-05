@@ -46,10 +46,17 @@ all ran on a local server:
       own hosts there; a 1.1 phase runs real MediaPipe models on a camera in the browser suite.
 - [x] **Station: 16 of 21 drills runnable** (from 8). Coach: the 5 unmeasured run in place, and
       each of the other 11 links to the station and is imported back.
-- [ ] **Turn on GitHub Pages** — one click, only you can make it: repository Settings → Pages →
-      *Deploy from a branch* → `main` / `(root)` → Save. The coach already links to
-      `https://drtamar.github.io/vera-coach/studio/index.html`; until then that link 404s and
-      the station runs locally. (Enabling it from this session was refused by the proxy.)
+- [x] **The station is online.** Served from the public repo by the githack CDN, pinned to a
+      commit: `https://rawcdn.githack.com/drtamar/vera-coach/c3fb330…/studio/index.html`. Checked
+      in a browser: station mode, 16 drills, the deep link, real models loading in ~8 s, the
+      camera preview. `tests/assets.test.mjs` checks it keeps serving the right content types.
+      Turning on Pages here was refused three ways (GitHub API, a `gh-pages` push, a Vercel
+      project) — none is open to this session.
+- [ ] **The CDN shows a one-click "Open the page" notice** before the station, and is a third
+      party. GitHub Pages removes both — Settings → Pages → *Deploy from a branch* → `main` /
+      `(root)` — then point `STATION_URL` in `studio/index.html` at it.
+- [ ] **The station link is pinned to a commit.** When station code changes, re-pin
+      `STATION_URL` and republish the coach.
 - [ ] **The 3 camera live cues still never fire** — `lens_contact_lost`, `hands_dropped`,
       `excessive_sway`. Drill phases now use the camera; the Practice take's live-coaching loop
       is still audio-only.

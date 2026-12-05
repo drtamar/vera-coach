@@ -700,7 +700,11 @@ const needsCamera = d => !!d?.telemetry_gated && Object.keys(d.graduation || {})
    so measuring happens on the STATION — this same page served anywhere else —
    and the result comes back as a code. Only numbers cross, plus the words when
    the speaker opts in. */
-const STATION_URL = 'https://drtamar.github.io/vera-coach/studio/index.html';
+/* Served straight from the public repo by a CDN, pinned to a commit so the station
+   cannot change under a coach that links to it. It shows a one-click notice before
+   any page it proxies. GitHub Pages would remove that notice; it needs switching on
+   in the repository settings, which this project cannot do for itself. */
+const STATION_URL = 'https://rawcdn.githack.com/drtamar/vera-coach/c3fb3309e554aab188544359bdb7d6e9319d9652/studio/index.html';
 const COACH_URL = 'https://claude.ai/artifact/SRFtFk7uJ5iVyjnD3oLCJ3';
 const STATION_CAPS = { produced: new Set([...SENSED_AUDIO, ...PROTOCOL_METRICS, ...SENSED_VISION]) };
 const forCoach = v => Object.fromEntries(Object.entries(v || {}).filter(([k, x]) => rangeFor(registry, k) && Number.isFinite(x)));

@@ -219,9 +219,11 @@ One page, two roles, because no single place can hold both halves. A claude.ai a
 frame grants **neither camera nor microphone** (probed in the real viewer, `MISSING.md` §1),
 and the coach that runs on your Claude subscription exists **only** inside claude.ai.
 
-- **Station**: this page anywhere the frame allows a microphone, locally or at
-  `https://drtamar.github.io/vera-coach/studio/index.html` once Pages is on. It holds the
-  camera and microphone, runs the drill, and gives you a **result code**.
+- **Station**: this page anywhere the frame allows a microphone. It's live at
+  `https://rawcdn.githack.com/drtamar/vera-coach/c3fb3309e554aab188544359bdb7d6e9319d9652/studio/index.html`,
+  served straight from this public repo by a CDN and pinned to a commit. The CDN shows a
+  one-click "Open the page" notice first. Locally: `npm run studio`. It holds the camera and
+  microphone, runs the drill, and gives you a **result code**.
 - **Coach**: the same page published in claude.ai. Paste the code under *Drills → Bring in a
   result*; it records the session (streak, graduation, the learning model) and the coach
   reviews it. Each measured drill there links to the station, opened on that drill.
@@ -392,8 +394,9 @@ Not yet done (the full list is `MISSING.md`):
 - **No real face or voice has been measured.** The camera pipeline runs real models on a
   browser's synthetic camera, and drill sessions run on a fake microphone; a person in front of
   a lens is the one check only you can do.
-- **GitHub Pages is not switched on**, so the station is local-only until it is (one click:
-  Settings → Pages → `main` / root).
+- **The station is served by a third-party CDN** (githack), which shows a one-click notice
+  first. GitHub Pages would remove that — Settings → Pages → `main` / root — but it cannot be
+  switched on from here.
 - **Neither generation nor research has completed a real request.** The path is verified as
   far as the network — the real SDK accepts the request body, every documented parameter
   survives onto the wire, and a genuine 401 classifies correctly — but no authenticated call

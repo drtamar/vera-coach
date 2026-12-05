@@ -184,7 +184,7 @@ let stationCode = null;
   t('coach: the import box is shown where the frame forbids the mic', await p.isVisible('#importCard'));
   const links = await p.$$eval('#drillList [data-station]', els => els.map(e => e.dataset.station + '|' + e.getAttribute('href')));
   t('coach: each drill only the station can measure links there (11)', links.length === 11
-    && links.every(l => /^[\d.]+\|https:\/\/drtamar\.github\.io\/vera-coach\/studio\/index\.html#drill=[\d.]+$/.test(l)), links.join(' '));
+    && links.every(l => /^[\d.]+\|https:\/\/rawcdn\.githack\.com\/drtamar\/vera-coach\/[0-9a-f]{40}\/studio\/index\.html#drill=[\d.]+$/.test(l)), links.join(' '));
   await p.fill('#importCode', 'VERA1.garbage.00000000');
   await p.click('#importBtn');
   t('coach: a damaged code is refused with a reason', /changed or cut short/.test(await p.textContent('#importOut')));
