@@ -165,8 +165,10 @@ import { speak, stop as stopSpeech, voices, pickVoice, isAvailable as ttsAvailab
 import { PERSONAS, byId as personaById, compose, reviewPrompt, DEFAULT_ID } from '../app/coaching/persona.mjs';
 import { meetsGraduation, REQUIRED_CONSECUTIVE } from '../app/scoring/score.mjs';
 import { SensingSession, AUDIO_METRICS as SENSED_AUDIO, VISION_METRICS as SENSED_VISION } from '../app/sensing/pipeline.mjs';
+import { protocolFor, judgedVector, PROTOCOL_METRICS } from '../app/coaching/protocols.mjs';
 
 const registry = await (await fetch('../registry/drills.json')).json();
+const prompts = await (await fetch('../registry/prompts.json')).json();
 const $ = s => document.querySelector(s);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const frag = h => { const t = document.createElement('template'); t.innerHTML = h.trim(); return t.content; };
@@ -642,6 +644,8 @@ $('#v-drills').append(frag(`
     <button class="btn quiet" id="abortBtn">Cancel</button>
     <span id="phaseClock" style="font-family:var(--mono);font-size:15px;font-variant-numeric:tabular-nums"></span>
   </div>
+  <div id="protoPanel" aria-live="polite" hidden
+       style="white-space:pre-wrap;font-size:19px;line-height:1.45;font-weight:600;margin-top:12px;padding:14px 16px;border-radius:10px;background:var(--sunk,rgba(127,127,127,.12))"></div>
   <video id="camPreview" playsinline muted aria-label="Camera preview — stays on this device" hidden
          style="width:100%;max-width:280px;border-radius:8px;margin-top:10px;background:#000;transform:scaleX(-1)"></video>
   <div id="phaseNote"></div>
@@ -674,7 +678,8 @@ if (MIC_FORBIDDEN) { $('#micTag').textContent = 'mic blocked here'; $('#micTag')
    fails. It never exists where the frame forbids it. */
 const CAM_FORBIDDEN = !!framePolicy?.allowsFeature && framePolicy.allowsFeature('camera') === false;
 let visionOk = !CAM_FORBIDDEN && !!navigator.mediaDevices?.getUserMedia;
-const caps = () => ({ produced: !audioOk ? new Set() : visionOk ? new Set([...SENSED_AUDIO, ...SENSED_VISION]) : SENSED_AUDIO });
+const caps = () => ({ produced: !audioOk ? new Set()
+  : new Set([...SENSED_AUDIO, ...PROTOCOL_METRICS, ...(visionOk ? SENSED_VISION : [])]) });
 const needsCamera = d => !!d?.telemetry_gated && Object.keys(d.graduation || {}).some(m => SENSED_VISION.has(m));
 
 function renderStages() {
@@ -748,12 +753,13 @@ $('#phaseBtn').onclick = async () => {
   const next = run.phase === 'idle' ? 'baseline' : run.phase === 'baseline' ? 'drill' : 'post';
   run.phase = next; renderPhaseBar();
   $('#phaseBtn').disabled = true;
-  const secs = next === 'drill' ? run.drill.duration_s : BRACKET_S;
+  const proto = next === 'drill' && !MIC_FORBIDDEN ? protocolFor(run.drill.id, prompts) : null;
+  const secs = next === 'drill' ? (proto?.seconds ?? run.drill.duration_s) : BRACKET_S;
   $('#phaseNote').innerHTML = next === 'drill'
     ? `<div class="note ok">Run the drill as written. ${run.drill.intervention_cues?.[0] ? 'If you slip: ' + esc(run.drill.intervention_cues[0].say) : ''}</div>`
     : `<div class="note ok">Speak freely for ${secs} seconds — this is the measurement, not the drill.</div>`;
 
-  const telemetry = await measurePhase(secs, run.drill);
+  const telemetry = await measurePhase(secs, run.drill, proto, run.pre);
   if (!run) return;                                   // cancelled mid-phase
   if (telemetry === null) {                           // void phase — repeat it, do not score it
     run.phase = next === 'baseline' ? 'idle' : next === 'drill' ? 'baseline' : 'drill';
@@ -762,6 +768,7 @@ $('#phaseBtn').onclick = async () => {
     return;
   }
   if (next === 'baseline') run.pre = telemetry;
+  if (next === 'drill') run.drillOut = telemetry._protocol || null;
   if (next === 'post') run.post = telemetry;
   lastTelemetry = telemetry;
 
@@ -772,7 +779,9 @@ $('#phaseBtn').onclick = async () => {
 
 function finishRun() {
   run.phase = 'done'; renderPhaseBar();
-  const out = recordSession(state.drills, run.drill, { pre: run.pre, post: run.post, efficacy });
+  const judged = judgedVector(run.drill, { pre: run.pre, post: run.post, drillMetrics: run.drillOut?.metrics });
+  const out = recordSession(state.drills, run.drill, { pre: run.pre, post: run.post, judged, efficacy });
+  run.judged = judged;
   saveAll();
   const rows = out.checks.map(c => `<div style="font-family:var(--mono);font-size:12px;padding:2px 0">
     <span class="pill ${c.pass?'doc':'orig'}" style="margin:0 6px 0 0">${c.pass?'pass':'miss'}</span>${esc(c.metric)}
@@ -783,6 +792,7 @@ function finishRun() {
        ${out.passed ? 'Benchmark met.' : 'Not this time.'}
        Streak ${out.streak} of ${out.needed}${out.justGraduated?' — graduated.':'.'}
      </div>${rows}` +
+    (run.drillOut?.notes?.length ? `<div class="note" style="margin-top:8px">${run.drillOut.notes.map(esc).join('<br>')}</div>` : '') +
     (out.learned
       ? `<div class="note ok" style="margin-top:8px">Learned: ${out.observations.map(o=>`${esc(o.metric)} moved ${o.improvement>0?'+':''}${o.improvement.toFixed(2)} band-widths`).join(', ')}. That went into the model that picks your next drill.</div>`
       : `<div class="note warn" style="margin-top:8px">No before/after pair, so nothing was learned from this run — only the benchmark was checked.</div>`);
@@ -812,7 +822,7 @@ const waitPhase = (st, secs) => new Promise(resolve => {
   }, 100);
 });
 
-async function measurePhase(secs, drill = null) {
+async function measurePhase(secs, drill = null, proto = null, pre = null) {
   const st = { t0: performance.now(), live: false };
   phaseState = st;
   $('#recDot').classList.add('live');
@@ -847,6 +857,7 @@ async function measurePhase(secs, drill = null) {
     $('#micTag').textContent = vision ? 'mic + camera live' : 'mic live'; $('#micTag').classList.remove('off');
     $('#camPreview').hidden = !vision;
   } catch (e) {
+    $('#protoPanel').hidden = true;
     // now we know, rather than assumed — tell the list so it stops offering
     // drills whose benchmark nothing can check
     if (vision) visionOk = false; else audioOk = false;
@@ -856,8 +867,28 @@ async function measurePhase(secs, drill = null) {
     renderStages(); renderDrillList();
     return null;
   }
+  let ctx = null;
+  if (proto) {
+    const mine = () => phaseState === st;
+    ctx = {
+      events: {},
+      now: () => sensing.now(),
+      wait: ms => new Promise(r => setTimeout(r, ms)),
+      show: text => { if (mine()) { $('#protoPanel').hidden = false; $('#protoPanel').textContent = text; } },
+      // the question or cue is spoken when a voice exists; false means shown only
+      say: async text => {
+        if (!mine() || !ttsAvailable() || !ttsReady) return false;
+        const limit = 4000 + text.split(/\s+/).length * 700;      // an engine that never finishes must not stall the drill
+        return Promise.race([speak(text, { voice: chosenVoice, rate: 1 }), new Promise(r => setTimeout(() => { stopSpeech(); r(false); }, limit))]);
+      },
+      end: () => { if (mine()) st.done?.(); },
+    };
+    proto.script(ctx).catch(() => {});
+  }
   await waitPhase(st, secs);
-  if (phaseState !== st) return null;     // cancelled mid-phase
+  if (phaseState !== st) { $('#protoPanel').hidden = true; return null; }   // cancelled mid-phase
+  stopSpeech();
+  $('#protoPanel').hidden = true;
   const dead = sensing.audioDead();
   const t = sensing.stop(); st.live = false;
   stopPhase();
@@ -865,6 +896,11 @@ async function measurePhase(secs, drill = null) {
   if (dead) {
     $('#phaseNote').innerHTML = `<div class="note bad">The audio stream went silent for that phase — the browser suspended it, or nothing reached the microphone. Measuring it would be inventing numbers, so this phase is void. Run it again.</div>`;
     return null;
+  }
+  if (proto) {
+    // measured on this device from windows of the session; only numbers and notes come out
+    t._protocol = proto.measure({ window: (from, to) => sensing.telemetry({ from, to }),
+                                  words: sensing.tracks.words, events: ctx.events, pre });
   }
   if (vision && t.face_seen_share < 0.5) {
     $('#phaseNote').innerHTML = `<div class="note warn">The camera saw your face in only ${Math.round(t.face_seen_share * 100)}% of frames, so face and gaze were not measured for this phase. Sit square to the lens, lit from the front.</div>`;

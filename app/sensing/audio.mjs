@@ -177,9 +177,24 @@ export function apologyCount(transcript) {
   return phraseCount(transcript, ['sorry','my bad','excuse me','let me start again','can i redo that']);
 }
 
-/** Echo check for ABC bridging: did the speaker repeat the questioner's framing? */
+/** Echo check for ABC bridging: did the speaker repeat the questioner's framing?
+    Non-overlapping, so "full of mistakes" is one echo, not also "mistakes". */
 export function negativeEchoes(transcript, loadedTerms) {
-  return phraseCount(transcript, loadedTerms.map(t => t.toLowerCase()));
+  return countPhrases(transcript, loadedTerms);
+}
+
+/**
+ * Occurrences of any of `phrases`, matched whole-word, longest first and without
+ * overlap: in "let me try that again", the longer phrase consumes the words, so
+ * the shorter "try that again" inside it is not counted a second time.
+ */
+export function countPhrases(text, phrases) {
+  if (typeof text !== 'string' || !phrases?.length) return 0;
+  const t = ' ' + text.toLowerCase().replace(/[\u2018\u2019\u02bc]/g, "'").replace(/[^a-z'\s]/g, ' ').replace(/\s+/g, ' ') + ' ';
+  const alts = [...phrases].map(p => p.toLowerCase().replace(/[^a-z'\s]/g, ' ').replace(/\s+/g, ' ').trim())
+    .filter(Boolean).sort((a, b) => b.length - a.length)
+    .map(p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  return (t.match(new RegExp(`(?<=\\s)(?:${alts})(?=\\s)`, 'g')) || []).length;
 }
 
 /**
@@ -203,10 +218,7 @@ export const RESTART_PHRASES = [
 ];
 export function restartCount(transcript) {
   if (typeof transcript !== 'string') return null;
-  const t = ' ' + transcript.toLowerCase().replace(/[^a-z'\s]/g, ' ').replace(/\s+/g, ' ') + ' ';
-  const alts = [...RESTART_PHRASES].sort((a, b) => b.length - a.length)
-    .map(p => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  return (t.match(new RegExp(`(?<=\\s)(?:${alts})(?=\\s)`, 'g')) || []).length;
+  return countPhrases(transcript, RESTART_PHRASES);
 }
 
 /**
@@ -235,4 +247,23 @@ export function median(values) {
 /** Median voiced pitch in semitones — the reference a later phase is compared with. */
 export function pitchMedianSemitones(hzTrack) {
   return median(hzTrack.filter(h => h > 0).map(hzToSemitones));
+}
+
+/** The p-th percentile (0..1) of the finite values, or null. */
+export function percentile(values, p) {
+  const v = values.filter(Number.isFinite).sort((a, b) => a - b);
+  if (!v.length) return null;
+  const i = Math.min(v.length - 1, Math.max(0, Math.round(p * (v.length - 1))));
+  return v[i];
+}
+
+/** Index just past the last voiced run of at least `minRunMs`, or -1. */
+export function lastSpeechEndIndex(energyTrack, frameMs = 20, { floor = 0.02, minRunMs = 300 } = {}) {
+  const need = Math.max(1, Math.ceil(minRunMs / frameMs));
+  let run = 0, end = -1;
+  for (let i = 0; i < energyTrack.length; i++) {
+    run = energyTrack[i] > floor ? run + 1 : 0;
+    if (run >= need) end = i + 1;
+  }
+  return end;
 }

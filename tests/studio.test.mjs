@@ -56,8 +56,8 @@ async function open({ forbidMic }) {
 
 const allowed = await open({ forbidMic: false });
 t('frame allows mic: no page errors', allowed.errs.length === 0, allowed.errs.join(' | '));
-const STATION = ['0.1','0.2','1.1','1.3','1.4','1.5','1.6','2.1','2.2','3.1','3.3','3.4'];
-t('frame allows mic: 12 drills offered (5 unmeasured, 4 audio, 3 camera)',
+const STATION = ['0.1','0.2','1.1','1.2','1.3','1.4','1.5','1.6','2.1','2.2','3.1','3.2','3.3','3.4','5.1','5.3'];
+t('frame allows mic: 16 drills offered (the 5 still blocked are not)',
   allowed.runs.join() === STATION.join(), allowed.runs.join(','));
 t('frame allows mic: tag does not claim it is blocked', !/blocked/.test(allowed.mic), allowed.mic);
 
@@ -84,7 +84,7 @@ async function runDrill(id, { drillS, modelWaitMs = 60000 }) {
   await p.goto(PAGE, { waitUntil: 'networkidle' });
   await p.click('[role="tab"][data-v="drills"]');
   await p.click(`#drillList [data-run="${id}"]`);
-  const notes = [];
+  const notes = [], panels = [];
   for (const secs of [20, drillS, 20]) {
     await p.click('#phaseBtn');
     // wait for the devices (and, the first time, the models) — real time, not the fake clock
@@ -96,6 +96,7 @@ async function runDrill(id, { drillS, modelWaitMs = 60000 }) {
       await p.waitForTimeout(250);
     }
     notes.push(await p.textContent('#phaseNote'));
+    if (secs === drillS) { await p.clock.runFor(1500); await p.waitForTimeout(100); panels.push(await p.textContent('#protoPanel')); }
     // one fake second at a time, with a real pause between, so real audio reaches
     // the analyser: fired in one burst, every read sees an empty buffer and the
     // page (correctly) voids the phase as silent
@@ -106,7 +107,7 @@ async function runDrill(id, { drillS, modelWaitMs = 60000 }) {
   const verdict = await p.textContent('#verdict');
   const finalNote = await p.textContent('#phaseNote');
   await ctx.close();
-  return { verdict, notes, finalNote, errs };
+  return { verdict, notes, finalNote, errs, panels };
 }
 
 {
@@ -115,9 +116,20 @@ async function runDrill(id, { drillS, modelWaitMs = 60000 }) {
   t('station 1.3: the verdict is reached', /Streak \d of 3/.test(r.verdict), r.verdict.slice(0, 200));
   t('station 1.3: speech onset is measured from the microphone', /speech_onset_latency_s\s*=\s*\d/.test(r.verdict), r.verdict);
   // headless Chromium has no speech service: word metrics must say so, not pass on zero words
+  t('station 1.3: the drill shows a prompt and counts down before "talk"', /\d…/.test(r.panels[0] || ''), r.panels[0]);
   t('station 1.3: without recognised words, restarts and pace are "not measured", never zero',
     /restarts\s*not measured/.test(r.verdict) && /wpm\s*not measured/.test(r.verdict), r.verdict);
 }
+{
+  const r = await runDrill('5.1', { drillS: 80 });
+  t('station 5.1: a full session runs with no page errors', r.errs.length === 0, r.errs.join(' | '));
+  t('station 5.1: the hostile question is put to the speaker', /“.+\?”/.test(r.panels[0] || ''), r.panels[0]);
+  t('station 5.1: the verdict covers all three bars',
+    ['bridge_latency_s', 'pitch_spike_ratio', 'negative_word_echoes'].every(m => r.verdict.includes(m)), r.verdict.slice(0, 300));
+  // headless Chromium has no voices: the question is shown, and the page says how that changes the timing
+  t('station 5.1: with no voice, the speaker is told the latency can only overstate', /can only overstate/.test(r.verdict), r.verdict);
+}
+
 /* The camera drill runs one 20 s phase in REAL time. A fake clock also fakes
    requestAnimationFrame, so fast-forwarding a camera phase would queue thousands of
    model inferences at once — a test artefact, not something a person meets. */

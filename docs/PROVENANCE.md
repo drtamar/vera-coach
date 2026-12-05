@@ -71,3 +71,27 @@ modes the benchmarks do not catch:
 - **Hedging** — distinct from disfluency. A speaker can be perfectly fluent and still signal
   they do not believe themselves. `hedge_density` is tracked separately from `filler_density`
   for exactly this reason.
+
+## Prompt banks and drill protocols
+
+`registry/prompts.json` is **original**. The curriculum names the prompt *types* — an
+unannounced low-stakes prompt (1.3), a complex operational prompt (3.2), a challenging
+audio-prompted question (5.1), a "conclude in 60 seconds" call (5.3) — and supplies none.
+The low-stakes prompts, operational prompts, hostile questions, their loaded terms and the
+bridge-phrase list were written for VERA. The bridge phrases extend the two the source gives
+("What is critical to focus on is…", "The broader priority here is…").
+
+`app/coaching/protocols.mjs` turns protocol steps into measurements. Where the source is
+silent, these are implementation choices, recorded here so they can be argued with:
+
+| Metric | Choice |
+|---|---|
+| `speech_onset_latency_s` | from the end of the 3-2-1 countdown to the first voiced run of ≥ 100 ms |
+| `restarts` | announced restarts only ("let me start over", "scratch that"…). A silent restart is not counted |
+| `word_count_reduction` | (round-1 words − round-3 words) / round-1 words |
+| `bridge_latency_s` | question end → arrival of the first recognised bridge phrase: an upper bound |
+| `pitch_spike_ratio` | 95th-percentile pitch in the 3 s after the question ÷ baseline median − 1 |
+| `pitch_baseline_shift` | after-take median minus baseline median, in semitones |
+| `vocal_energy_decay` | 1 − mean voiced energy in the last minute of speech ÷ the first minute |
+| `conclusion_timing_error_s` | \|end of speech − (cue end + 60 s)\|; the cue comes at 300 s of the 600 s drill |
+

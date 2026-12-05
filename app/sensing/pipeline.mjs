@@ -15,7 +15,7 @@ import {
 import {
   yinPitch, pitchSemitoneSD, terminalPitchSlope, rms, silenceProfile,
   wordsPerMinute, fillerDensity, hedgeDensity, apologyCount,
-  restartCount, speechOnsetIndex, median, pitchMedianSemitones,
+  restartCount, speechOnsetIndex, median, pitchMedianSemitones, percentile, lastSpeechEndIndex,
 } from './audio.mjs';
 
 /**
@@ -92,6 +92,9 @@ export function summarize(tracks, { from = 0, to = Infinity, asr = true, vision 
   const energy = audio.energy.slice(ai, aj), pitchHz = audio.pitchHz.slice(ai, aj);
   const audioMs = frameInterval(audio.at.slice(ai, aj)) ?? AUDIO_TICK_MS;
   const onset = speechOnsetIndex(energy, audioMs);
+  const lastEnd = lastSpeechEndIndex(energy, audioMs);
+  const voiced = energy.filter(e => e > 0.02);
+  const voicedHz = pitchHz.filter(h => h > 0);
 
   const text = words.filter(w => w.at >= from && w.at < to).map(w => w.text).join(' ').trim();
   // No recogniser, or nothing recognised: every word-derived figure is unknown.
@@ -110,6 +113,12 @@ export function summarize(tracks, { from = 0, to = Infinity, asr = true, vision 
     silence_ratio: energy.length ? silenceProfile(energy, audioMs).silence_ratio : null,
     speech_onset_latency_s: onset < 0 ? null : (audio.at[ai + onset] - from) / 1000,
     duration_s: durationS,
+    // helpers a protocol compares across windows; numbers like the rest
+    word_count: spoken ? (spoken.match(/[A-Za-z']+/g) || []).length : null,
+    pitch_median_hz: median(voicedHz),
+    pitch_p95_hz: percentile(voicedHz, 0.95),
+    voiced_energy_mean: voiced.length ? voiced.reduce((a, b) => a + b, 0) / voiced.length : null,
+    last_speech_s: lastEnd < 0 ? null : (audio.at[ai + lastEnd - 1] - from) / 1000,
   };
   if (!vision) return out;
 

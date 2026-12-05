@@ -64,17 +64,19 @@ export const emptyRecord = () => ({ reps: 0, sessions: [], streak: 0, graduatedA
  * what graduation is judged on, and the pair is what the efficacy model learns
  * from. Returns everything a UI needs to explain the outcome.
  */
-export function recordSession(store, drill, { pre, post, at = Date.now(), efficacy = null }) {
+export function recordSession(store, drill, { pre, post, judged = null, at = Date.now(), efficacy = null }) {
   const rec = store[drill.id] || (store[drill.id] = emptyRecord());
+  // `judged` adds what only the drill phase can show (a protocol's bars); the
+  // learning pair below stays baseline vs after-take, like for like
   const verdict = drill.telemetry_gated
-    ? meetsGraduation(drill, post || {})
+    ? meetsGraduation(drill, judged || post || {})
     : { pass: true, checks: [] };
 
   rec.reps += 1;
   // A failed session breaks the run: the documents require the benchmark held
   // across three CONSECUTIVE sessions, not three good days in a month.
   rec.streak = verdict.pass ? rec.streak + 1 : 0;
-  rec.sessions.push({ at, passed: verdict.pass, post: post || null });
+  rec.sessions.push({ at, passed: verdict.pass, post: judged || post || null });
   if (rec.sessions.length > 30) rec.sessions = rec.sessions.slice(-30);
 
   const graduated = rec.streak >= REQUIRED_CONSECUTIVE;

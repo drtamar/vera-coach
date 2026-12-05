@@ -1,0 +1,59 @@
+{
+  "_provenance": "ORIGINAL. No supplied source document contains prompt banks; the curriculum names the prompt types (unannounced low-stakes prompt, complex operational prompt, challenging audio-prompted question) without supplying any. Written for VERA and recorded in docs/PROVENANCE.md.",
+  "yap": [
+    "Describe the last thing you cooked, start to finish.",
+    "What is on the wall behind your camera right now?",
+    "Tell me about a walk you take often.",
+    "Explain how you make your morning drink.",
+    "What was the best thing about last weekend?",
+    "Describe the room you are sitting in to someone who has never seen it.",
+    "Tell me about a small object you own and why you kept it.",
+    "What would you do with a free afternoon tomorrow?",
+    "Describe the weather today as if it were a character.",
+    "Tell me about a shop you like going into.",
+    "What did you have for lunch yesterday, and was it good?",
+    "Explain a game you played as a child."
+  ],
+  "condense": [
+    "A launch you are responsible for has slipped two weeks. Update the team on where it stands, why, and what happens next.",
+    "Your budget for the quarter came in fifteen percent over. Explain to your manager what happened and what you are changing.",
+    "A key supplier just changed their terms. Brief your colleagues on what it means for the next three months.",
+    "Your team finished a migration that took six months. Summarise what changed for everyone who depends on it.",
+    "A customer complaint went public this morning. Tell the leadership team what happened and what you have done about it.",
+    "You have to choose between two vendors by Friday. Lay out the decision and your recommendation."
+  ],
+  "hostile": [
+    {
+      "question": "Isn't it true that your channel is just another amateur copying what bigger creators already do?",
+      "loaded": ["amateur", "copying", "just another"]
+    },
+    {
+      "question": "Why should anyone trust advice from someone with no real credentials in this field?",
+      "loaded": ["no real credentials", "no credentials"]
+    },
+    {
+      "question": "Your last video was full of mistakes. Doesn't that prove you don't know what you're talking about?",
+      "loaded": ["mistakes", "don't know what you're talking about", "full of mistakes"]
+    },
+    {
+      "question": "Isn't this whole project a waste of time that nobody actually asked for?",
+      "loaded": ["waste of time", "nobody asked", "nobody actually asked"]
+    },
+    {
+      "question": "Critics say your content is shallow and clickbait. How do you respond to that failure?",
+      "loaded": ["shallow", "clickbait", "failure"]
+    },
+    {
+      "question": "Wasn't your launch a disaster that cost people money?",
+      "loaded": ["disaster", "cost people money"]
+    }
+  ],
+  "bridges": [
+    "what is critical", "what's critical", "the broader priority", "the bigger picture",
+    "what really matters", "what matters here", "what matters most", "what is important",
+    "what's important", "the real question", "the key point", "the key issue",
+    "the priority here", "the important thing", "here's what matters", "what i'd focus on",
+    "let's focus on", "let me focus on"
+  ],
+  "accordion_cue": "Conclude in sixty seconds."
+}
