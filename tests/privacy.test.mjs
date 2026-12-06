@@ -49,10 +49,40 @@ const MEDIA  = /\b(MediaStream|MediaRecorder|captureStream|toDataURL|toBlob|getI
     const name = relative(ROOT, f);
     const touchesMedia = MEDIA.test(code);
     const callsNetwork = EGRESS.test(code);
+    // the live voice coach is the one exception, by your choice — held to its own rules below
+    if (name === join('app', 'voice', 'live.mjs')) continue;
     t(`isolation: ${name} does not combine media access with network egress`,
       !(touchesMedia && callsNetwork),
       touchesMedia && callsNetwork ? 'BOTH PRESENT' : '');
   }
+}
+
+/* ---------- 2c. voice and camera leave only from the coach module, only after a yes ----------
+   With the live voice coach switched on, your voice and camera picture go to the
+   AI service you chose. That is allowed in exactly one file, and that file must
+   refuse to start — no network, no microphone, no camera — without consent. */
+{
+  const STREAMING = /\b(WebSocket|RTCPeerConnection|createDataChannel)\b/;
+  const files = [...walk(join(ROOT, 'app')), ...walk(join(ROOT, 'server')), join(ROOT, 'studio', 'index.html')];
+  const streaming = files.filter(f => STREAMING.test(readFileSync(f, 'utf8').split('\n').filter(l => !/^\s*(\*|\/\/)/.test(l)).join('\n')))
+    .map(f => relative(ROOT, f));
+  t('voice: only app/voice/live.mjs opens a live connection', streaming.length === 1 && streaming[0] === join('app', 'voice', 'live.mjs'), streaming.join(', '));
+  const sensing = walk(join(ROOT, 'app', 'sensing')).map(f => readFileSync(f, 'utf8'));
+  t('voice: the measuring modules still never import the coach', sensing.every(src => !/voice\/live/.test(src)));
+
+  const { LiveCoach } = await import('../app/voice/live.mjs');
+  for (const consent of [undefined, false, 'yes', 1]) {
+    let fetched = 0, err = null;
+    const coach = new LiveCoach({ fetchImpl: async () => { fetched++; return new Response('{}'); } });
+    try { await coach.start({ consent }); } catch (e) { err = e; }
+    t(`voice: without a clear yes (${JSON.stringify(consent)}), nothing is fetched, opened or sent`,
+      err?.code === 'no_consent' && fetched === 0 && coach.state === 'off');
+  }
+  const src = readFileSync(join(ROOT, 'app', 'voice', 'live.mjs'), 'utf8');
+  const startBody = src.slice(src.indexOf('async start('), src.indexOf('/* ----- WebSocket services'));
+  const gate = startBody.indexOf("consent !== true"), firstFetch = startBody.indexOf('this.fetch('), firstMedia = startBody.indexOf('getUserMedia');
+  t('voice: the consent check comes before the first request and the first device', gate > 0 && gate < firstFetch && gate < firstMedia);
+  t('voice: stopping releases the microphone and camera', /media\?\.getTracks\(\)\.forEach\(t => t\.stop\(\)\)/.test(src));
 }
 
 /* ---------- 2b. the server half must not reach into the sensing half ----------

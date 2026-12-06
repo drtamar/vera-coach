@@ -63,6 +63,18 @@ prices are built in; for other providers set `VERA_PRICE_<PROVIDER>="input,outpu
 million tokens, from their price page), or their use is counted in tokens only. Restart after
 changing `.env`: `docker compose up -d`. The header in the studio shows which AI is connected.
 
+## The live voice coach (optional)
+
+A coach that talks with you out loud: corrections while you practise, a spoken review after
+each take. Set `VERA_AI_VOICE=gemini` (hears and sees you), `openai` (hears you, and sees a
+picture every few seconds) or `xai` (Grok, voice Ara: hears only), plus that service's key.
+Claude has no live voice service.
+
+It stays off until you switch it on in the studio's Practice tab and say yes. While it is on,
+your voice (and, with gemini or openai, your camera picture) go to that service; a light shows
+it. Switch it off and nothing more is sent. VERA's own measuring always stays on your device.
+Use headphones, so the coach's voice doesn't leak into your microphone.
+
 ## Updating
 
 ```bash

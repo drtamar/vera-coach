@@ -19,6 +19,7 @@ import { extname, normalize, join, sep } from 'node:path';
 import { createHash, createHmac, randomBytes, scrypt as scryptCb, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { adapterFor, priceFor, costOf } from './providers.mjs';
+import { voiceChoice, mintVoicePass, voiceInstructions } from './voice.mjs';
 
 const scrypt = promisify(scryptCb);
 const ROOT = new URL('..', import.meta.url).pathname.replace(/\/$/, '');
@@ -80,20 +81,22 @@ export async function openStore(dataDir) {
   db.exec(`CREATE TABLE IF NOT EXISTS usage (
     at INTEGER NOT NULL, month TEXT NOT NULL, task TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL,
     input INTEGER NOT NULL, output INTEGER NOT NULL, cost REAL)`);
-  const addUsage = db.prepare('INSERT INTO usage (at, month, task, provider, model, input, output, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  // voice sessions are billed by the minute, so they have their own column (added to older databases too)
+  try { db.exec('ALTER TABLE usage ADD COLUMN seconds INTEGER NOT NULL DEFAULT 0'); } catch { /* already there */ }
+  const addUsage = db.prepare('INSERT INTO usage (at, month, task, provider, model, input, output, cost, seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
   const monthRows = db.prepare(`SELECT task, provider, model, SUM(input) AS input, SUM(output) AS output,
-    SUM(cost) AS cost, SUM(CASE WHEN cost IS NULL THEN input + output ELSE 0 END) AS unpriced, COUNT(*) AS calls
+    SUM(cost) AS cost, SUM(CASE WHEN cost IS NULL THEN input + output ELSE 0 END) AS unpriced, COUNT(*) AS calls, SUM(seconds) AS seconds
     FROM usage WHERE month = ? GROUP BY task, provider, model`);
   return {
     /** One AI call: tokens always, cost when the model's price is known. */
-    recordUsage({ at = Date.now(), task, provider, model, input, output, cost }) {
-      addUsage.run(at, new Date(at).toISOString().slice(0, 7), task, provider, model, input | 0, output | 0, cost ?? null);
+    recordUsage({ at = Date.now(), task, provider, model, input = 0, output = 0, cost, seconds = 0 }) {
+      addUsage.run(at, new Date(at).toISOString().slice(0, 7), task, provider, model, input | 0, output | 0, cost ?? null, seconds | 0);
     },
     month(at = Date.now()) {
       const rows = monthRows.all(new Date(at).toISOString().slice(0, 7));
       const sum = k => rows.reduce((a, r) => a + (Number(r[k]) || 0), 0);
       return { month: new Date(at).toISOString().slice(0, 7), cost: sum('cost'), tokens: sum('input') + sum('output'),
-               unpricedTokens: sum('unpriced'), calls: sum('calls'),
+               unpricedTokens: sum('unpriced'), calls: sum('calls'), voiceSeconds: sum('seconds'),
                rows: rows.map(r => ({ ...r, input: Number(r.input), output: Number(r.output), cost: r.cost === null ? null : Number(r.cost), unpriced: Number(r.unpriced), calls: Number(r.calls) })) };
     },
     read(user, key) {
@@ -152,8 +155,9 @@ export function securityHeaders({ scriptHashes = [] } = {}) {
     "default-src 'self'",
     // the vision runtime and its WASM come from jsDelivr; WASM needs wasm-unsafe-eval
     `script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval' ${scriptHashes.join(' ')}`.trim(),
-    // the face and body models are fetched from Google's model bucket
-    "connect-src 'self' https://cdn.jsdelivr.net https://storage.googleapis.com",
+    // the face and body models are fetched from Google's model bucket; the three live voice
+    // services are reached only by the voice coach, only while it is switched on
+    "connect-src 'self' https://cdn.jsdelivr.net https://storage.googleapis.com https://api.openai.com wss://api.x.ai wss://generativelanguage.googleapis.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src https://fonts.gstatic.com",
     "img-src 'self' data: blob:",
@@ -228,7 +232,7 @@ const readBody = (req) => new Promise((resolve, reject) => {
 export async function createApp({
   passwordHash, sessionSecret, user = 'me', dataDir, secureCookies = true, trustProxy = false,
   loginLimit = { attempts: 5, windowMs: 10 * 60 * 1000 }, now = () => Date.now(),
-  env = process.env, aiFor = (task) => adapterFor(task, env),
+  env = process.env, aiFor = (task) => adapterFor(task, env), voiceFetch = fetch,
 }) {
   if (!passwordHash || !String(passwordHash).startsWith('scrypt$')) throw new Error('VERA_PASSWORD_HASH is missing. Run: node bin/set-password.mjs');
   if (!sessionSecret || String(sessionSecret).length < 32) throw new Error('VERA_SESSION_SECRET must be at least 32 characters. Generate one with: openssl rand -hex 32');
@@ -322,7 +326,9 @@ export async function createApp({
         const r = aiFor(task);
         tasks[task] = r.adapter ? { provider: r.adapter.name, model: r.adapter.model } : { error: r.error };
       }
-      return send(res, 200, { tasks, month: store.month(now()), cap: budget() });
+      const v = voiceChoice(env);
+      const voice = v.error ? { error: v.error } : { provider: v.provider, model: v.model, voice: v.voice, sees: v.sees };
+      return send(res, 200, { tasks, voice, month: store.month(now()), cap: budget() });
     }
 
     if (path === '/api/ai/complete') {
@@ -330,6 +336,40 @@ export async function createApp({
       let body;
       try { body = JSON.parse(await readBody(req)); } catch (e) { return send(res, e.status || 400, { error: 'bad request' }); }
       return completeAI(req, res, body);
+    }
+
+    if (path === '/api/voice/session') {
+      if (req.method !== 'POST' || !fromApp(req)) return send(res, 400, { error: 'bad request' });
+      let body;
+      try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, { error: 'bad request' }); }
+      // your voice and camera leave the device only after you said yes, in this request
+      if (body?.consent !== true) return send(res, 403, { code: 'no_consent', error: 'The voice coach needs your OK before anything is sent.' });
+      const over = overBudget();
+      if (over) return send(res, 402, { code: 'over_budget', error: over });
+      const choice = voiceChoice(env);
+      if (choice.error) return send(res, 503, { code: 'unavailable', error: choice.error });
+      try {
+        const pass = await mintVoicePass({ choice, fetchImpl: voiceFetch, now: now(),
+          instructions: voiceInstructions({ persona: body.persona, custom: typeof body.custom === 'string' ? body.custom.slice(0, 4000) : '', sees: choice.sees }) });
+        return send(res, 200, { ...pass, maxMinutes: Number(env.VERA_VOICE_MAX_MINUTES) || 20 });
+      } catch (err) {
+        return send(res, 502, { code: err.name === 'LLMUnavailable' ? 'unavailable' : 'upstream', error: err.message });
+      }
+    }
+
+    if (path === '/api/voice/usage') {
+      if (req.method !== 'POST' || !fromApp(req)) return send(res, 400, { error: 'bad request' });
+      let body;
+      try { body = JSON.parse(await readBody(req)); } catch { return send(res, 400, { error: 'bad request' }); }
+      const seconds = Number(body?.seconds);
+      const provider = String(body?.provider || '');
+      if (!Number.isFinite(seconds) || seconds < 0 || seconds > 4 * 3600 || !['gemini', 'openai', 'xai'].includes(provider)) {
+        return send(res, 400, { error: 'expected {provider, model, seconds}' });
+      }
+      const perMinute = Number(env[`VERA_PRICE_VOICE_${provider.toUpperCase()}`]);
+      const cost = Number.isFinite(perMinute) ? (seconds / 60) * perMinute : null;
+      store.recordUsage({ at: now(), task: 'voice', provider, model: String(body.model || '').slice(0, 80), seconds: Math.round(seconds), cost });
+      return send(res, 200, { cost });
     }
 
     if (path.startsWith('/api/')) return send(res, 404, { error: 'not found' });

@@ -216,6 +216,55 @@ let cookie;
   await new Promise(r => aiApp2.close(r));
 }
 
+/* ---------- the live voice coach's pass ---------- */
+{
+  const passCalls = [];
+  const voiceFetch = async (url, init) => { passCalls.push({ url, body: JSON.parse(init.body) });
+    return new Response(JSON.stringify({ name: 'auth_tokens/live-pass' }), { status: 200 }); };
+  const env = { VERA_AI_VOICE: 'gemini', GEMINI_API_KEY: 'secret-gemini-key', VERA_PRICE_VOICE_GEMINI: '0.06' };
+  const vApp = await createApp({ passwordHash: hash, sessionSecret: SECRET, dataDir: mkdtempSync(join(tmpdir(), 'vera-voice-')), secureCookies: false, env, voiceFetch });
+  await new Promise(r => vApp.listen(0, '127.0.0.1', r));
+  const at = `http://127.0.0.1:${vApp.address().port}`;
+  const c = 'vera_session=' + makeSession(SECRET, 'me');
+  const post = (path, body, cookie = c) => fetch(at + path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-vera': '1', cookie }, body: JSON.stringify(body) });
+
+  const noYes = await post('/api/voice/session', { persona: 'vera' });
+  t('voice: no pass without a clear yes', noYes.status === 403 && (await noYes.json()).code === 'no_consent' && passCalls.length === 0);
+  const ok = await post('/api/voice/session', { consent: true, persona: 'vera' });
+  const pj = await ok.json();
+  t('voice: with a yes, a short-lived pass comes back', ok.status === 200 && pj.token === 'auth_tokens/live-pass' && pj.provider === 'gemini' && pj.sees === true);
+  t('voice: the real key never reaches the browser', !JSON.stringify(pj).includes('secret-gemini-key'));
+  t('voice: the coach\'s instructions include the honesty rules and the live rules', /four words/.test(pj.instructions) && /Never invent a number/.test(pj.instructions));
+  t('voice: sessions have a time limit (20 minutes by default)', pj.maxMinutes === 20);
+  t('voice: signed out, no pass', (await post('/api/voice/session', { consent: true }, 'vera_session=x')).status === 401);
+  const st = await (await fetch(at + '/api/ai/status', { headers: { cookie: c } })).json();
+  t('voice: status names the voice service and whether it sees', st.voice.provider === 'gemini' && st.voice.sees === true && !JSON.stringify(st).includes('secret-gemini-key'));
+
+  const u = await post('/api/voice/usage', { provider: 'gemini', model: 'gemini-3.8-live', seconds: 300 });
+  t('voice: minutes are recorded and priced per minute', u.status === 200 && Math.abs((await u.json()).cost - 0.3) < 1e-9);
+  const st2 = await (await fetch(at + '/api/ai/status', { headers: { cookie: c } })).json();
+  t('voice: minutes count as seconds, not as tokens', st2.month.voiceSeconds === 300 && st2.month.tokens === 0 && Math.abs(st2.month.cost - 0.3) < 1e-9);
+  t('voice: nonsense usage is refused', (await post('/api/voice/usage', { provider: 'acme', seconds: 5 })).status === 400 && (await post('/api/voice/usage', { provider: 'gemini', seconds: -1 })).status === 400);
+  await new Promise(r => vApp.close(r));
+
+  const claude = await createApp({ passwordHash: hash, sessionSecret: SECRET, dataDir: mkdtempSync(join(tmpdir(), 'vera-voice2-')), secureCookies: false,
+                                   env: { VERA_AI_VOICE: 'anthropic', VERA_MONTHLY_CAP_USD: '0' }, voiceFetch });
+  await new Promise(r => claude.listen(0, '127.0.0.1', r));
+  const r2 = await fetch(`http://127.0.0.1:${claude.address().port}/api/voice/session`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-vera': '1', cookie: c }, body: '{"consent":true}' });
+  const j2 = await r2.json();
+  t('voice: choosing Claude is refused with the reason', r2.status === 503 && /Claude has no live voice/.test(j2.error));
+  await new Promise(r => claude.close(r));
+
+  const capped = await createApp({ passwordHash: hash, sessionSecret: SECRET, dataDir: mkdtempSync(join(tmpdir(), 'vera-voice3-')), secureCookies: false,
+                                   env: { ...env, VERA_MONTHLY_CAP_USD: '0.1' }, voiceFetch });
+  await new Promise(r => capped.listen(0, '127.0.0.1', r));
+  const cat = `http://127.0.0.1:${capped.address().port}`;
+  await fetch(cat + '/api/voice/usage', { method: 'POST', headers: { 'content-type': 'application/json', 'x-vera': '1', cookie: c }, body: JSON.stringify({ provider: 'gemini', model: 'm', seconds: 600 }) });
+  const r3 = await fetch(cat + '/api/voice/session', { method: 'POST', headers: { 'content-type': 'application/json', 'x-vera': '1', cookie: c }, body: '{"consent":true}' });
+  t('voice: over the monthly cap, no new session', r3.status === 402 && (await r3.json()).code === 'over_budget');
+  await new Promise(r => capped.close(r));
+}
+
 /* the store survives a restart */
 {
   await new Promise(r => server.close(r));

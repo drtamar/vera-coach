@@ -176,6 +176,13 @@ export class SensingSession {
     this.reset();
   }
 
+  /**
+   * While `fn()` is true, microphone frames are not recorded: the live voice
+   * coach's own voice coming out of the speakers is not you, and would otherwise
+   * be measured as your pitch, your pace and the start of your speech.
+   */
+  muteWhen(fn) { this._muted = typeof fn === 'function' ? fn : null; }
+
   reset() {
     this.tracks = emptyTracks();
     this.startedAt = 0;
@@ -244,6 +251,7 @@ export class SensingSession {
     const a = this.tracks.audio;
     this._audioTimer = setInterval(() => {
       if (!this.running) return;
+      if (this._muted?.()) return;               // the coach is talking — that sound is not yours
       analyser.getFloatTimeDomainData(buf);
       const e = rms(buf);
       a.at.push(this.now());

@@ -13,6 +13,7 @@ const suites = [
   { file: 'transfer.test.mjs', name: 'result codes (backup export)' },
   { file: 'protocols.test.mjs', name: 'drill protocols' },
   { file: 'voice.test.mjs',   name: 'voice + personas' },
+  { file: 'live-voice.test.mjs', name: 'live voice coach' },
   { file: 'auth.test.mjs',    name: 'auth + platforms' },
   { file: 'generate.test.mjs',name: 'drill generation' },
   { file: 'research.test.mjs',name: 'technique research' },

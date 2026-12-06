@@ -261,6 +261,103 @@ async function runDrill(id, { drillS, modelWaitMs = 60000 }) {
   rmSync(dir, { recursive: true, force: true });
 }
 
+/* ---------- the live voice coach, against a fake Gemini Live service ---------- */
+{
+  const { createApp, hashPassword } = await import('../server/app.mjs');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'vera-live-'));
+  const PW = 'a long enough test password';
+  const voiceFetch = async () => new Response(JSON.stringify({ name: 'auth_tokens/fake-pass' }), { status: 200 });
+  const app = await createApp({ passwordHash: await hashPassword(PW), sessionSecret: 's'.repeat(64), dataDir: dir, secureCookies: false,
+    env: { VERA_AI_VOICE: 'gemini', GEMINI_API_KEY: 'k' }, voiceFetch, aiFor: () => ({ error: 'not set' }) });
+  await new Promise(r => app.listen(0, '127.0.0.1', r));
+  const site = `http://127.0.0.1:${app.address().port}`;
+  const ctx = await fb.newContext({ viewport: { width: 1100, height: 900 } });
+  await ctx.grantPermissions(['microphone', 'camera'], { origin: site });
+  const p = await ctx.newPage();
+  const errs = [], csp = [];
+  p.on('pageerror', e => errs.push('pageerror: ' + e.message));
+  p.on('console', m => { if (/Content Security Policy|violates/i.test(m.text())) csp.push(m.text().slice(0, 200)); });
+
+  // the fake service: records everything sent, answers a finished turn with sound and words
+  const got = { url: null, setup: null, audio: 0, video: 0, activity: [], said: [], closed: false };
+  const tone = (() => { const n = 4800, b = new Int16Array(n); for (let i = 0; i < n; i++) b[i] = Math.round(8000 * Math.sin(i / 8)); return Buffer.from(b.buffer).toString('base64'); })();
+  await p.routeWebSocket(/generativelanguage\.googleapis\.com/, ws => {
+    got.url = ws.url();
+    ws.onClose(() => { got.closed = true; });
+    ws.onMessage(raw => {
+      const m = JSON.parse(raw);
+      if (m.setup) { got.setup = m.setup; ws.send(JSON.stringify({ setupComplete: {} })); }
+      const ri = m.realtimeInput;
+      if (ri?.audio) got.audio++;
+      if (ri?.video) got.video++;
+      if (ri?.activityStart) got.activity.push('start');
+      if (ri?.activityEnd) got.activity.push('end');
+      if (m.clientContent) {
+        const text = m.clientContent.turns[0].parts[0].text;
+        got.said.push(text);
+        ws.send(JSON.stringify({ serverContent: { modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: tone } }] } } }));
+        ws.send(JSON.stringify({ serverContent: { outputTranscription: { text: /take has ended/.test(text) ? 'Good pace. Now land your endings.' : 'Okay.' } } }));
+        ws.send(JSON.stringify({ serverContent: { turnComplete: true } }));
+      }
+    });
+  });
+
+  await p.goto(site + '/', { waitUntil: 'networkidle' });
+  await p.fill('#pw', PW); await p.click('button[type=submit]');
+  await p.waitForURL(/\/studio\/index\.html/);
+  await p.click('[role="tab"][data-v="write"]').catch(() => {});
+  await p.fill('#script', 'This week I filmed every day. ' .repeat(12));
+  await p.dispatchEvent('#script', 'input');
+  await p.click('[role="tab"][data-v="practice"]');
+  await p.waitForSelector('#voiceCard:not([hidden])', { timeout: 10000 });
+  t('voice: the coach card is offered when a voice service is set up', true);
+
+  await p.click('#voiceBtn');
+  const consent = await p.textContent('#voiceConsentText');
+  t('voice: asking first, and saying plainly what will be sent and where', /your voice and your camera picture go to gemini/.test(consent), consent);
+  await p.click('#voiceNo');
+  await p.waitForTimeout(400);
+  t('voice: "Not now" sends nothing at all', got.url === null && (await p.textContent('#voiceLight')) === 'off');
+
+  await p.click('#voiceBtn'); await p.click('#voiceYes');
+  await p.waitForFunction(() => /sending voice \+ camera/.test(document.querySelector('#voiceLight').textContent), null, { timeout: 15000 }).catch(() => {});
+  t('voice: the light says what is being sent', /sending voice \+ camera/.test(await p.textContent('#voiceLight')), await p.textContent('#voiceLight'));
+  t('voice: connects with the short-lived pass, not a key', /BidiGenerateContentConstrained\?access_token=auth_tokens%2Ffake-pass$/.test(got.url || ''), got.url);
+  t('voice: the session starts in the chosen voice, with VERA deciding turns', got.setup?.generationConfig?.speechConfig?.voiceConfig?.prebuiltVoiceConfig?.voiceName === 'Puck'
+    && got.setup.realtimeInputConfig.automaticActivityDetection.disabled === true && /four words/.test(got.setup.systemInstruction.parts[0].text));
+  await p.waitForTimeout(2500);
+  t('voice: your voice streams', got.audio > 10, String(got.audio));
+  t('voice: the coach sees — camera pictures stream, at most one a second', got.video >= 1 && got.video <= 3, String(got.video));
+
+  // a take: one long listening turn, then the numbers and a spoken review
+  got.activity.length = 0;
+  await p.click('#startBtn');
+  await p.waitForTimeout(5000);
+  t('voice: a take opens one listening turn', got.activity[0] === 'start', got.activity.join(','));
+  await p.click('#endBtn');
+  await p.waitForFunction(() => /Good pace/.test(document.querySelector('#voiceLog').textContent), null, { timeout: 10000 }).catch(() => {});
+  const review = got.said.find(x => /take has ended/.test(x)) || '';
+  t('voice: after the take, the coach is handed what VERA measured', /The take has ended\. VERA measured: .*the take lasted \d+ seconds/.test(review), review);
+  t('voice: the review is heard and shown as words', /Coach:.*Good pace\. Now land your endings\./.test(await p.textContent('#voiceLog')));
+  t('voice: the written review steps aside for the spoken one', /review out loud/.test(await p.textContent('#feedback')));
+
+  await p.click('#voiceBtn');
+  await p.waitForTimeout(600);
+  t('voice: turning it off closes the connection and the light goes out', got.closed && (await p.textContent('#voiceLight')) === 'off');
+  const sentAfter = got.audio;
+  await p.waitForTimeout(800);
+  t('voice: nothing more is sent after turning off', got.audio === sentAfter);
+  const st = await p.evaluate(() => fetch('/api/ai/status', { headers: { 'x-vera': '1' } }).then(r => r.json()));
+  t('voice: the minutes were recorded', st.month.voiceSeconds >= 5, JSON.stringify(st.month));
+  t('voice: no content-policy violations, no page errors', csp.length === 0 && errs.length === 0, [...csp, ...errs].join(' | '));
+  await ctx.close();
+  await new Promise(r => app.close(r));
+  rmSync(dir, { recursive: true, force: true });
+}
+
 /* ---------- a #drill= link opens straight onto that drill ---------- */
 {
   const ctx = await fb.newContext(); await ctx.grantPermissions(['microphone', 'camera']);

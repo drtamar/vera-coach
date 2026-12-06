@@ -168,6 +168,7 @@ import { PERSONAS, byId as personaById, compose, reviewPrompt, DEFAULT_ID } from
 import { meetsGraduation, REQUIRED_CONSECUTIVE } from '../app/scoring/score.mjs';
 import { SensingSession, AUDIO_METRICS as SENSED_AUDIO, VISION_METRICS as SENSED_VISION } from '../app/sensing/pipeline.mjs';
 import { protocolFor, judgedVector, PROTOCOL_METRICS } from '../app/coaching/protocols.mjs';
+import { LiveCoach, describeTake } from '../app/voice/live.mjs';
 
 const registry = await (await fetch('../registry/drills.json')).json();
 const prompts = await (await fetch('../registry/prompts.json')).json();
@@ -329,6 +330,7 @@ async function detectCapability() {
     } else {
       markChatUnavailable('AI not connected', chatTask?.error);
     }
+    setupVoice();
     return;
   }
   try { sample = await claude.use('sample'); } catch { sample = null; }
@@ -370,6 +372,45 @@ async function serverSample(task, input, { signal, onText } = {}) {
   }
   throw { code: 'upstream', message: 'The answer was cut off.', text };
 }
+/* ---------- the live voice coach (hosted only) ---------- */
+let liveCoach = null;
+function setupVoice() {
+  const v = serverAI?.voice;
+  if (!remote || !v) return;
+  $('#voiceCard').hidden = false;
+  if (v.error) { $('#voiceBtn').disabled = true; $('#voiceNote').innerHTML = `<div class="note" style="margin-top:8px">${esc(v.error)}</div>`; return; }
+  const what = v.sees ? 'your voice and your camera picture' : 'your voice (this service cannot see)';
+  $('#voiceConsentText').textContent = `While the voice coach is on, ${what} go to ${v.provider} so the coach can ${v.sees ? 'hear and see' : 'hear'} you. VERA's own measuring stays on this device. Turn it off any time and nothing more is sent.`;
+  const log = (who, text) => {
+    const last = $('#voiceLog').lastElementChild;
+    if (last && last.dataset.who === who) { last.lastChild.textContent += text; }
+    else $('#voiceLog').append(frag(`<div data-who="${who}"><strong>${who === 'coach' ? 'Coach' : 'You'}:</strong> <span></span></div>`)), $('#voiceLog').lastElementChild.lastChild.textContent = text;
+    $('#voiceLog').scrollTop = $('#voiceLog').scrollHeight;
+  };
+  liveCoach = new LiveCoach({
+    onState: ({ state, sending, reason }) => {
+      const light = $('#voiceLight');
+      const on = state === 'live' || state === 'take';
+      light.textContent = state === 'connecting' ? 'connecting…'
+        : on ? (sending?.camera ? '● sending voice + camera' : '● sending voice') : 'off';
+      light.classList.toggle('off', !on);
+      $('#voiceBtn').textContent = on || state === 'connecting' ? 'Turn off the voice coach' : 'Turn on the voice coach';
+      if (state === 'off' && reason === 'time_limit') $('#voiceNote').innerHTML = `<div class="note" style="margin-top:8px">The session reached its time limit and stopped.</div>`;
+    },
+    onTranscript: ({ who, text }) => log(who, text),
+    onError: (e) => { $('#voiceNote').innerHTML = `<div class="note warn" style="margin-top:8px">${esc(e.message || 'The voice coach stopped.')}</div>`; },
+  });
+  $('#voiceBtn').onclick = () => {
+    if (liveCoach.state !== 'off') { liveCoach.stop(); return; }
+    $('#voiceConsent').hidden = false;
+  };
+  $('#voiceNo').onclick = () => { $('#voiceConsent').hidden = true; };
+  $('#voiceYes').onclick = async () => {
+    $('#voiceConsent').hidden = true; $('#voiceNote').innerHTML = '';
+    try { await liveCoach.start({ consent: true, persona: state.persona, custom: state.customPersona }); } catch {}
+  };
+}
+
 /** One door for both: the server when hosted, the claude.ai capability otherwise. */
 const ai = (task, input, opts) => serverAI ? serverSample(task, input, opts) : sample(input, opts);
 function markChatUnavailable(reason, detail = '') {
@@ -521,6 +562,18 @@ $('#copyScript').onclick = async () => {
 
 /* ================= PRACTICE ================= */
 $('#v-practice').append(frag(`
+<div class="card" id="voiceCard" hidden>
+  <h2>Live voice coach</h2>
+  <p class="sub">Your coach talks with you out loud: corrections while you practise, and a spoken review after each take.</p>
+  <div class="bar"><button class="btn go" id="voiceBtn">Turn on the voice coach</button>
+    <span class="tag off" id="voiceLight" aria-live="polite">off</span></div>
+  <div id="voiceConsent" hidden class="note warn" style="margin-top:10px">
+    <div id="voiceConsentText"></div>
+    <div class="bar" style="margin-top:8px"><button class="btn go" id="voiceYes">Yes, turn it on</button><button class="btn quiet" id="voiceNo">Not now</button></div>
+  </div>
+  <div id="voiceNote"></div>
+  <div id="voiceLog" style="font-size:13.5px;max-height:160px;overflow-y:auto;margin-top:8px"></div>
+</div>
 <div class="card">
   <h2>Practise it</h2>
   <p class="sub">The prompter runs at the pace you set. Speak along with it. With a microphone, VERA coaches <em>during</em> the take — a border that breathes and at most four words, low in the frame. Never a number: dense live indicators raise anxiety and defeat the drill. At most ${'' + CUE_CFG.budgetPerMin} cues a minute, one at a time, the one that matters most.</p>
@@ -563,6 +616,7 @@ async function startTake() {
   take = { t0: performance.now(), words: (text.match(/\S+/g)||[]).length, pitch: [], energy: [], transcript: '', mic: false,
            gov: new CueGovernor(), roll: new RollingTelemetry({ windowMs: 12000 }), cues: [], seenWords: 0 };
   take.gov.reset(0);
+  if (liveCoach?.state === 'live') liveCoach.beginTake();
   $('#prompter').classList.remove('idle');
   $('#recDot').classList.add('live');
   $('#startBtn').disabled = true; $('#endBtn').disabled = false;
@@ -598,6 +652,7 @@ async function startTake() {
     const buf = new Float32Array(an.fftSize);
     take.ctx = ctx;
     take.audio = setInterval(() => {
+      if (liveCoach?.speaking()) return;          // the coach is talking — that sound is not yours
       an.getFloatTimeDomainData(buf);
       const e = rms(buf);
       take.energy.push(e);
@@ -629,6 +684,7 @@ async function startTake() {
 let cueTimer = null;
 function showCue(cue) {
   take.cues.push(cue);
+  if (liveCoach?.state === 'take') liveCoach.say(cue.say);   // the coach says it out loud
   const el = $('#liveCue'), pr = $('#prompter');
   el.textContent = cue.say; el.classList.add('on');
   pr.classList.remove('pulse','flash');
@@ -695,7 +751,11 @@ function endTake() {
   } else $('#cueReport').hidden = true;
 
   if (!tooShort) { state.takes.push({ at: Date.now(), score: r.score, wpm: t.wpm }); save(state); renderTakes(); }
-  coachOn(t, r, w, hedges, spoken, cues);
+  if (liveCoach?.state === 'take') {
+    // the coach heard the take; hand it VERA's numbers and let it review out loud
+    liveCoach.endTake(describeTake({ ...t, cues: cues.map(c => c.say) }));
+    $('#feedbackCard').hidden = false; $('#feedback').textContent = 'Your coach is giving the review out loud.';
+  } else coachOn(t, r, w, hedges, spoken, cues);
   take = null;
 }
 $('#startBtn').onclick = startTake;
@@ -955,6 +1015,7 @@ async function measurePhase(secs, drill = null, proto = null, pre = null) {
   }
 
   sensing ||= new SensingSession();
+  sensing.muteWhen(() => liveCoach?.speaking());
   let vision = needsCamera(drill) && visionOk;
   if (vision && !(sensing.face && sensing.pose)) {
     const instructions = $('#phaseNote').innerHTML;
