@@ -223,6 +223,24 @@ async function runDrill(id, { drillS, modelWaitMs = 60000 }) {
   t('hosted: the coach answers through the server', bubbles.includes('Lead with the result.'), bubbles.slice(-3).join(' | '));
   t('hosted: the coach saw the standing instructions and the message', seenByAI.length === 1 && seenByAI[0][0].role === 'user' && /script/.test(seenByAI[0][0].content) && seenByAI[0].at(-1).content === 'A video about my first week of filming.');
 
+  // learning from you: switch on, do a take, rate the review, find it in the training file
+  await A.p.click('[role="tab"][data-v="write"]');
+  t('learn: the switch is offered on your own server, off by default', await A.p.isVisible('#learnToggle') && !(await A.p.isChecked('#learnToggle')));
+  await A.p.check('#learnToggle');
+  await A.p.fill('#script', 'This week I filmed every day and learned to slow down. '.repeat(6));
+  await A.p.dispatchEvent('#script', 'input');
+  await A.p.click('[role="tab"][data-v="practice"]');
+  await A.p.click('#startBtn'); await A.p.waitForTimeout(5000); await A.p.click('#endBtn');
+  await A.p.waitForSelector('#rateReview [data-rate="1"]', { timeout: 15000 }).catch(() => {});
+  t('learn: after the review, you are asked whether it was right', await A.p.isVisible('#rateReview [data-rate="1"]'));
+  await A.p.click('#rateReview [data-rate="1"]');
+  await A.p.waitForFunction(() => /Saved/.test(document.querySelector('#rateReview [data-status]')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+  t('learn: a thumbs-up is saved', /Saved/.test(await A.p.textContent('#rateReview')));
+  const training = await A.p.evaluate(() => fetch('/api/feedback/export').then(r => r.text()));
+  const ex = training.trim() ? JSON.parse(training.trim().split('\n')[0]) : null;
+  t('learn: and it is in the training file, as the question and the answer', ex?.messages?.[1]?.content === 'Lead with the result.' && /take/i.test(ex?.messages?.[0]?.content || ''), training.slice(0, 200));
+  await A.p.click('[role="tab"][data-v="write"]');      // back where the next steps expect to be
+
   const B = await signedInPage();                         // a second browser — another device
   t('hosted: progress follows you to another browser', await B.p.$eval('#personaSel', e => e.value) === other);
 

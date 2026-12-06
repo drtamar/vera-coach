@@ -254,6 +254,45 @@ let cookie;
   await new Promise(r => a2.close(r));
 }
 
+/* ---------- learning from you: ratings, only with consent ---------- */
+{
+  const { trainingExamples } = await import('../server/app.mjs');
+  const fa = await createApp({ passwordHash: hash, sessionSecret: SECRET, dataDir: mkdtempSync(join(tmpdir(), 'vera-fb-')), secureCookies: false });
+  await new Promise(r => fa.listen(0, '127.0.0.1', r));
+  const at = `http://127.0.0.1:${fa.address().port}`;
+  const c = 'vera_session=' + makeSession(SECRET, 'me');
+  const H = { 'content-type': 'application/json', 'x-vera': '1', cookie: c };
+  const rate = body => fetch(at + '/api/feedback', { method: 'POST', headers: H, body: JSON.stringify(body) });
+  const item = { kind: 'review', prompt: 'Review this take: pace 171.', review: 'Good energy. Slow down.', telemetry: { wpm: 171, filler_density: 0.02 } };
+
+  t('learn: nothing is saved without the switch on', (await rate({ ...item, rating: 1 })).status === 403);
+  const ok = await rate({ ...item, consent: true, rating: 1, telemetry: { wpm: 171, note: 'text', frames: [1, 2], NaNy: NaN, evil_key_$: 3 } });
+  const okj = await ok.json();
+  t('learn: with it on, a rating is saved', ok.status === 200 && okj.counts.up === 1);
+  await rate({ ...item, consent: true, rating: -1, review: 'Bad advice.', correction: 'You rushed the middle. Breathe after the headline.' });
+  await rate({ ...item, consent: true, rating: -1, review: 'Wrong.' });
+  t('learn: a rating must be up or down', (await rate({ ...item, consent: true, rating: 5 })).status === 400);
+  t('learn: a review must have its prompt and text', (await rate({ kind: 'review', consent: true, rating: 1 })).status === 400);
+
+  const raw = (await (await fetch(at + '/api/feedback/export?format=raw', { headers: { cookie: c } })).text()).trim().split('\n').map(JSON.parse);
+  t('learn: only numbers are kept from the measurements — no text, no lists, nothing odd', JSON.stringify(raw[0].telemetry) === '{"wpm":171}', JSON.stringify(raw[0].telemetry));
+  t('learn: "everything" export has all three, with ratings', raw.length === 3 && raw.map(r => r.rating).join() === '1,-1,-1');
+  const res = await fetch(at + '/api/feedback/export', { headers: { cookie: c } });
+  const train = (await res.text()).trim().split('\n').map(JSON.parse);
+  t('learn: the training file downloads as JSON lines', /attachment; filename="vera-training-\d{4}-\d\d-\d\d\.jsonl"/.test(res.headers.get('content-disposition')));
+  t('learn: training keeps the approved review and the corrected one — not the plain rejection', train.length === 2
+    && train[0].messages[1].content === 'Good energy. Slow down.' && train[1].messages[1].content === 'You rushed the middle. Breathe after the headline.');
+  t('learn: each example is the question and the answer you wanted', train.every(e => e.messages[0].role === 'user' && e.messages[1].role === 'assistant'));
+  t('learn: trainingExamples is a pure rule', trainingExamples([{ rating: -1, correction: null, prompt: 'p', review: 'r' }]).length === 0);
+  t('learn: signed out, no download', (await fetch(at + '/api/feedback/export')).status === 401);
+  const counts = await (await fetch(at + '/api/feedback', { headers: { cookie: c } })).json();
+  t('learn: counts show what is usable', counts.up === 1 && counts.down === 2 && counts.corrected === 1);
+  const del = await fetch(at + '/api/feedback', { method: 'DELETE', headers: H });
+  t('learn: delete removes everything', (await del.json()).deleted === 3 && (await (await fetch(at + '/api/feedback/export', { headers: { cookie: c } })).text()) === '');
+  t('learn: delete needs the app header', (await fetch(at + '/api/feedback', { method: 'DELETE', headers: { cookie: c } })).status === 400);
+  await new Promise(r => fa.close(r));
+}
+
 /* ---------- the live voice coach's pass ---------- */
 {
   const passCalls = [];

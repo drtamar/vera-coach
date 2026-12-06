@@ -87,7 +87,27 @@ export async function openStore(dataDir) {
   const monthRows = db.prepare(`SELECT task, provider, model, SUM(input) AS input, SUM(output) AS output,
     SUM(cost) AS cost, SUM(CASE WHEN cost IS NULL THEN input + output ELSE 0 END) AS unpriced, COUNT(*) AS calls, SUM(seconds) AS seconds
     FROM usage WHERE month = ? GROUP BY task, provider, model`);
+  db.exec(`CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, user TEXT NOT NULL, kind TEXT NOT NULL,
+    prompt TEXT NOT NULL, review TEXT NOT NULL, rating INTEGER NOT NULL, correction TEXT,
+    provider TEXT, model TEXT, persona TEXT, telemetry TEXT NOT NULL)`);
+  const addFeedback = db.prepare(`INSERT INTO feedback (at, user, kind, prompt, review, rating, correction, provider, model, persona, telemetry)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const allFeedback = db.prepare('SELECT * FROM feedback WHERE user = ? ORDER BY id');
+  const countFeedback = db.prepare('SELECT rating, COUNT(*) AS n, SUM(correction IS NOT NULL) AS corrected FROM feedback WHERE user = ? GROUP BY rating');
+  const dropFeedback = db.prepare('DELETE FROM feedback WHERE user = ?');
   return {
+    addFeedback(user, f) {
+      return Number(addFeedback.run(f.at, user, f.kind, f.prompt, f.review, f.rating, f.correction ?? null,
+        f.provider ?? null, f.model ?? null, f.persona ?? null, JSON.stringify(f.telemetry || {})).lastInsertRowid);
+    },
+    feedback(user) { return allFeedback.all(user).map(r => ({ ...r, id: Number(r.id), telemetry: JSON.parse(r.telemetry) })); },
+    feedbackCounts(user) {
+      const rows = countFeedback.all(user);
+      const n = (rating) => Number(rows.find(r => Number(r.rating) === rating)?.n || 0);
+      return { up: n(1), down: n(-1), corrected: rows.reduce((a, r) => a + Number(r.corrected || 0), 0) };
+    },
+    deleteFeedback(user) { return Number(dropFeedback.run(user).changes); },
     /** One AI call: tokens always, cost when the model's price is known. */
     recordUsage({ at = Date.now(), task, provider, model, input = 0, output = 0, cost, seconds = 0 }) {
       addUsage.run(at, new Date(at).toISOString().slice(0, 7), task, provider, model, input | 0, output | 0, cost ?? null, seconds | 0);
@@ -211,6 +231,21 @@ const MAX_BODY = 2 * 1024 * 1024;
 const MAX_PROMPT_CHARS = 200_000;
 const DEFAULT_CAP_USD = 25;
 const AI_TASKS = ['chat', 'review', 'generate', 'research'];
+/**
+ * Training examples in the chat format most fine-tuning tools take (OpenAI, and the
+ * common open-model trainers): what the coach was asked, and the answer you want.
+ * Only reviews you approved, or corrected — a corrected one teaches your correction,
+ * a rejected one without a correction teaches nothing and is left out.
+ */
+export function trainingExamples(rows) {
+  return rows
+    .filter(r => r.correction || r.rating === 1)
+    .map(r => ({ messages: [
+      { role: 'user', content: r.prompt },
+      { role: 'assistant', content: r.correction || r.review },
+    ] }));
+}
+
 /** The error codes the studio already knows how to explain. */
 function codeFor(err) {
   switch (err?.name) {
@@ -375,6 +410,43 @@ export async function createApp({
       const cost = Number.isFinite(perMinute) ? (seconds / 60) * perMinute : null;
       store.recordUsage({ at: now(), task: 'voice', provider, model: String(body.model || '').slice(0, 80), seconds: Math.round(seconds), cost });
       return send(res, 200, { cost });
+    }
+
+    /* ---------- learning from you: ratings, kept only with your consent ---------- */
+    if (path === '/api/feedback' && req.method === 'POST') {
+      if (!fromApp(req)) return send(res, 400, { error: 'bad request' });
+      let b;
+      try { b = JSON.parse(await readBody(req)); } catch (e) { return send(res, e.status || 400, { error: 'bad request' }); }
+      if (b?.consent !== true) return send(res, 403, { code: 'no_consent', error: 'Saving sessions for training is off.' });
+      const text = (v, max) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
+      const f = {
+        at: now(), kind: ['review', 'voice_review'].includes(b.kind) ? b.kind : null,
+        prompt: text(b.prompt, 20_000), review: text(b.review, 8_000),
+        rating: b.rating === 1 || b.rating === -1 ? b.rating : null,
+        correction: text(b.correction, 8_000),
+        provider: text(b.provider, 40), model: text(b.model, 80), persona: text(b.persona, 40),
+        // numbers only — no sound, no picture, nothing else
+        telemetry: Object.fromEntries(Object.entries(b.telemetry || {}).filter(([k, v]) => typeof v === 'number' && Number.isFinite(v) && /^[a-z_]{1,40}$/.test(k)).slice(0, 60)),
+      };
+      if (!f.kind || !f.prompt || !f.review || f.rating === null) return send(res, 400, { error: 'expected {consent, kind, prompt, review, rating: 1|-1}' });
+      return send(res, 200, { id: store.addFeedback(user, f), counts: store.feedbackCounts(user) });
+    }
+    if (path === '/api/feedback' && req.method === 'GET') return send(res, 200, store.feedbackCounts(user));
+    if (path === '/api/feedback' && req.method === 'DELETE') {
+      if (!fromApp(req)) return send(res, 400, { error: 'bad request' });
+      return send(res, 200, { deleted: store.deleteFeedback(user) });
+    }
+    if (path === '/api/feedback/export' && req.method === 'GET') {
+      const format = url.searchParams.get('format') === 'raw' ? 'raw' : 'chat';
+      const rows = store.feedback(user);
+      const lines = format === 'raw'
+        ? rows.map(r => JSON.stringify({ at: new Date(r.at).toISOString(), kind: r.kind, rating: r.rating, prompt: r.prompt, review: r.review,
+                                          correction: r.correction, provider: r.provider, model: r.model, persona: r.persona, telemetry: r.telemetry }))
+        : trainingExamples(rows).map(e => JSON.stringify(e));
+      return send(res, 200, lines.join('\n') + (lines.length ? '\n' : ''), {
+        'content-type': 'application/x-ndjson; charset=utf-8',
+        'content-disposition': `attachment; filename="vera-${format === 'raw' ? 'sessions' : 'training'}-${new Date(now()).toISOString().slice(0, 10)}.jsonl"`,
+      });
     }
 
     if (path.startsWith('/api/')) return send(res, 404, { error: 'not found' });

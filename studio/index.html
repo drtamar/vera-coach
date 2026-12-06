@@ -332,6 +332,7 @@ async function detectCapability() {
       markChatUnavailable('AI not connected', chatTask?.error);
     }
     setupVoice();
+    setupLearning();
     return;
   }
   try { sample = await claude.use('sample'); } catch { sample = null; }
@@ -375,6 +376,7 @@ async function serverSample(task, input, { signal, onText } = {}) {
 }
 /* ---------- the live voice coach (hosted only) ---------- */
 let liveCoach = null;
+let voiceReview = null;                    // the spoken review being collected after a take
 function setupVoice() {
   const v = serverAI?.voice;
   if (!remote || !v) return;
@@ -398,7 +400,14 @@ function setupVoice() {
       $('#voiceBtn').textContent = on || state === 'connecting' ? 'Turn off the voice coach' : 'Turn on the voice coach';
       if (state === 'off' && reason === 'time_limit') $('#voiceNote').innerHTML = `<div class="note" style="margin-top:8px">The session reached its time limit and stopped.</div>`;
     },
-    onTranscript: ({ who, text }) => log(who, text),
+    onTranscript: ({ who, text }) => {
+      log(who, text);
+      if (who === 'coach' && voiceReview && !voiceReview.offered) {
+        voiceReview.review += text;
+        clearTimeout(voiceReview.timer);         // offered once the coach has paused; later chat is not part of it
+        voiceReview.timer = setTimeout(() => { voiceReview.offered = true; offerRating($('#voiceRate'), voiceReview); }, 1500);
+      }
+    },
     onError: (e) => { $('#voiceNote').innerHTML = `<div class="note warn" style="margin-top:8px">${esc(e.message || 'The voice coach stopped.')}</div>`; },
   });
   $('#voiceBtn').onclick = () => {
@@ -413,6 +422,56 @@ function setupVoice() {
 }
 
 addEventListener('pagehide', () => { if (liveCoach && liveCoach.state !== 'off') liveCoach.stop('closed'); });
+
+/* ---------- learning from you: rate a review; saved only with the switch on ---------- */
+function offerRating(el, item) {
+  el.innerHTML = '';
+  if (!remote || !state.learn || !item.review?.trim()) return;
+  el.append(frag(`<div class="rate" style="margin-top:10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13.5px">
+    <span>Was this review right for you?</span>
+    <button class="btn quiet" data-rate="1" aria-label="Good review">👍</button>
+    <button class="btn quiet" data-rate="-1" aria-label="Bad review">👎</button>
+    <span data-status></span>
+    <div data-fix hidden style="flex-basis:100%">
+      <textarea rows="3" placeholder="What should it have said? (optional — this is what a trained coach would learn)" style="width:100%;font:inherit;padding:8px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit"></textarea>
+      <button class="btn" data-save>Save</button>
+    </div></div>`));
+  const box = el.lastElementChild, status = box.querySelector('[data-status]'), fix = box.querySelector('[data-fix]');
+  let rating = null;
+  const save = async () => {
+    const correction = fix.querySelector('textarea').value;
+    try {
+      const r = await fetch('/api/feedback', { method: 'POST', headers: { 'content-type': 'application/json', 'x-vera': '1' },
+        body: JSON.stringify({ consent: true, ...item, rating, correction, persona: state.persona }) });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+      status.textContent = 'Saved — thank you.'; box.querySelectorAll('button').forEach(b => { b.disabled = true; }); fix.hidden = true;
+      showLearnStats((await r.json()).counts);
+    } catch (e) { status.textContent = `Not saved: ${e.message}`; }
+  };
+  box.querySelectorAll('[data-rate]').forEach(b => b.onclick = () => {
+    rating = Number(b.dataset.rate);
+    box.querySelectorAll('[data-rate]').forEach(x => x.setAttribute('aria-pressed', String(x === b)));
+    if (rating === 1) save(); else { fix.hidden = false; status.textContent = ''; fix.querySelector('textarea').focus(); }
+  });
+  box.querySelector('[data-save]').onclick = save;
+}
+function showLearnStats(c) {
+  if (!c) return;
+  const usable = c.up + c.corrected;
+  $('#learnStats').textContent = `${c.up + c.down} rated so far · ${usable} usable for training (approved or corrected). A few hundred is when training starts to pay off.`;
+}
+async function setupLearning() {
+  if (!remote) return;
+  $('#learnBox').hidden = false;
+  $('#learnToggle').checked = !!state.learn;
+  $('#learnToggle').onchange = e => { state.learn = e.target.checked; save(state); };
+  try { showLearnStats(await (await fetch('/api/feedback', { headers: { 'x-vera': '1' } })).json()); } catch {}
+  $('#learnDelete').onclick = async () => {
+    if (!confirm('Delete every saved review and rating from your server? This cannot be undone.')) return;
+    const r = await fetch('/api/feedback', { method: 'DELETE', headers: { 'content-type': 'application/json', 'x-vera': '1' } });
+    if (r.ok) showLearnStats({ up: 0, down: 0, corrected: 0 });
+  };
+}
 
 /** One door for both: the server when hosted, the claude.ai capability otherwise. */
 const ai = (task, input, opts) => serverAI ? serverSample(task, input, opts) : sample(input, opts);
@@ -461,6 +520,18 @@ $('#v-write').append(frag(`
     <span class="v" id="rateV">1.0×</span></div>
   <div class="bar"><button class="btn" id="tryVoice">Hear it</button><button class="btn quiet" id="stopVoice">Stop</button></div>
   <div id="ttsNote"></div>
+  <div id="learnBox" hidden style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line)">
+    <label style="display:flex;gap:8px;align-items:flex-start;font-size:14px">
+      <input type="checkbox" id="learnToggle" style="margin-top:3px">
+      <span><strong>Learn from my sessions.</strong> When you rate a review, save it on your server — the coach's words, yours, and VERA's numbers; never sound or video — so a coach can later be trained on what worked for you.</span>
+    </label>
+    <div id="learnStats" class="sub" style="margin:8px 0"></div>
+    <div class="bar">
+      <a class="btn quiet" id="learnExport" href="/api/feedback/export" download>Download for training</a>
+      <a class="btn quiet" id="learnRaw" href="/api/feedback/export?format=raw" download>Download everything</a>
+      <button class="btn quiet" id="learnDelete">Delete all saved</button>
+    </div>
+  </div>
 </div>
 <div class="card">
   <h2>Write the script</h2>
@@ -576,6 +647,7 @@ $('#v-practice').append(frag(`
   </div>
   <div id="voiceNote"></div>
   <div id="voiceLog" style="font-size:13.5px;max-height:160px;overflow-y:auto;margin-top:8px"></div>
+  <div id="voiceRate"></div>
 </div>
 <div class="card">
   <h2>Practise it</h2>
@@ -606,6 +678,7 @@ $('#v-practice').append(frag(`
   <h2>What VERA saw</h2>
   <p class="sub">One genuine positive, then the telemetry, then exactly one thing to change. Three corrections produce zero corrections.</p>
   <div id="feedback" style="font-size:14px;white-space:pre-wrap"></div>
+  <div id="rateReview"></div>
 </div>`));
 
 $('#speed').oninput = e => { $('#speedV').textContent = e.target.value; };
@@ -619,7 +692,7 @@ async function startTake() {
   take = { t0: performance.now(), words: (text.match(/\S+/g)||[]).length, pitch: [], energy: [], transcript: '', mic: false,
            gov: new CueGovernor(), roll: new RollingTelemetry({ windowMs: 12000 }), cues: [], seenWords: 0 };
   take.gov.reset(0);
-  if (liveCoach?.state === 'live') liveCoach.beginTake();
+  if (liveCoach?.state === 'live') { voiceReview = null; liveCoach.beginTake(); }
   $('#prompter').classList.remove('idle');
   $('#recDot').classList.add('live');
   $('#startBtn').disabled = true; $('#endBtn').disabled = false;
@@ -756,7 +829,10 @@ function endTake() {
   if (!tooShort) { state.takes.push({ at: Date.now(), score: r.score, wpm: t.wpm }); save(state); renderTakes(); }
   if (liveCoach?.state === 'take') {
     // the coach heard the take; hand it VERA's numbers and let it review out loud
-    liveCoach.endTake(describeTake({ ...t, cues: cues.map(c => c.say) }));
+    const summary = describeTake({ ...t, cues: cues.map(c => c.say) });
+    voiceReview = { kind: 'voice_review', prompt: summary, review: '', telemetry: t, provider: liveCoach.pass?.provider, model: liveCoach.pass?.model };
+    $('#voiceRate').innerHTML = '';
+    liveCoach.endTake(summary);
     $('#feedbackCard').hidden = false; $('#feedback').textContent = 'Your coach is giving the review out loud.';
   } else coachOn(t, r, w, hedges, spoken, cues);
   take = null;
@@ -795,6 +871,8 @@ async function coachOn(t, r, w, hedges, spoken, cues = [], where = null) {
     const { text } = await ai('review', prompt, { cache:false, onText: ({ text }) => { out.textContent = text; } });
     out.textContent = text;
     wireSpeakers();
+    if (!where) offerRating($('#rateReview'), { kind: 'review', prompt, review: text, telemetry: t,
+      provider: serverAI?.tasks?.review?.provider, model: serverAI?.tasks?.review?.model });
   } catch (e) {
     if (HIDE_CODES.has(e.code)) { card.hidden = true; markChatUnavailable(ERR_COPY[e.code]); }
     else out.textContent = e.text || (ERR_COPY[e.code] || 'Could not get a review just now.');
