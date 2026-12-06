@@ -282,14 +282,14 @@ async function runDrill(id, { drillS, modelWaitMs = 60000 }) {
   p.on('console', m => { if (/Content Security Policy|violates/i.test(m.text())) csp.push(m.text().slice(0, 200)); });
 
   // the fake service: records everything sent, answers a finished turn with sound and words
-  const got = { url: null, setup: null, audio: 0, video: 0, activity: [], said: [], closed: false };
+  const got = { url: null, setup: null, setups: [], sockets: [], opened: 0, closes: 0, audio: 0, video: 0, activity: [], said: [] };
   const tone = (() => { const n = 4800, b = new Int16Array(n); for (let i = 0; i < n; i++) b[i] = Math.round(8000 * Math.sin(i / 8)); return Buffer.from(b.buffer).toString('base64'); })();
   await p.routeWebSocket(/generativelanguage\.googleapis\.com/, ws => {
-    got.url = ws.url();
-    ws.onClose(() => { got.closed = true; });
+    got.url = ws.url(); got.opened++; got.sockets.push(ws);
+    ws.onClose(() => { got.closes++; });
     ws.onMessage(raw => {
       const m = JSON.parse(raw);
-      if (m.setup) { got.setup = m.setup; ws.send(JSON.stringify({ setupComplete: {} })); }
+      if (m.setup) { got.setup ||= m.setup; got.setups.push(m.setup); ws.send(JSON.stringify({ setupComplete: {} })); }
       const ri = m.realtimeInput;
       if (ri?.audio) got.audio++;
       if (ri?.video) got.video++;
@@ -332,6 +332,16 @@ async function runDrill(id, { drillS, modelWaitMs = 60000 }) {
   t('voice: your voice streams', got.audio > 10, String(got.audio));
   t('voice: the coach sees — camera pictures stream, at most one a second', got.video >= 1 && got.video <= 3, String(got.video));
 
+  // Gemini closes connections after about 10 minutes, announcing it first: the coach must carry on
+  got.sockets[0].send(JSON.stringify({ sessionResumptionUpdate: { resumable: true, newHandle: 'h-browser' } }));
+  got.sockets[0].send(JSON.stringify({ goAway: { timeLeft: '5s' } }));
+  await p.waitForFunction(() => true, null, { timeout: 100 });
+  for (let i = 0; i < 40 && got.setups.length < 2; i++) await p.waitForTimeout(100);
+  t('voice: when Gemini moves the session, the coach reconnects with its resumption handle',
+    got.opened === 2 && got.setups[1]?.sessionResumption?.handle === 'h-browser' && got.closes === 1, `${got.opened} opened, ${got.closes} closed`);
+  const audioBefore = got.audio; await p.waitForTimeout(600);
+  t('voice: and your voice keeps streaming on the new connection', got.audio > audioBefore && /sending voice/.test(await p.textContent('#voiceLight')));
+
   // a take: one long listening turn, then the numbers and a spoken review
   got.activity.length = 0;
   await p.click('#startBtn');
@@ -346,7 +356,7 @@ async function runDrill(id, { drillS, modelWaitMs = 60000 }) {
 
   await p.click('#voiceBtn');
   await p.waitForTimeout(600);
-  t('voice: turning it off closes the connection and the light goes out', got.closed && (await p.textContent('#voiceLight')) === 'off');
+  t('voice: turning it off closes the connection and the light goes out', got.closes === got.opened && (await p.textContent('#voiceLight')) === 'off', `${got.opened} opened, ${got.closes} closed`);
   const sentAfter = got.audio;
   await p.waitForTimeout(800);
   t('voice: nothing more is sent after turning off', got.audio === sentAfter);

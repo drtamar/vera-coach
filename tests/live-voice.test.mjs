@@ -132,6 +132,48 @@ const review = describeTake({ wpm: 171, filler_density: 0.02, duration_s: 41, cu
   t('nothing is sent once the coach is off', sent.length === 0);
 }
 
+/* ---------- Gemini's session limits ---------- */
+{
+  const s1 = geminiSetup({ model: 'm', voice: 'v', instructions: 'I' }).setup;
+  t('gemini: compression on, so a voice + video session is not cut off at 2 minutes', JSON.stringify(s1.contextWindowCompression) === '{"slidingWindow":{}}');
+  t('gemini: asks for resumption from the start', JSON.stringify(s1.sessionResumption) === '{}');
+  t('gemini: a resumed connection carries the handle', geminiSetup({ model: 'm', voice: 'v', instructions: 'I', handle: 'h-42' }).setup.sessionResumption.handle === 'h-42');
+
+  const { c, sent } = coachWith('gemini');
+  const opened = [];
+  c._socket = async (handle) => { opened.push(handle); c.ws = { readyState: 1, send: m => sent.push(JSON.parse(m)), close() {} }; };
+  c._onMessage(JSON.stringify({ sessionResumptionUpdate: { resumable: true, newHandle: 'h-1' } }));
+  c._onMessage(JSON.stringify({ sessionResumptionUpdate: { resumable: false, newHandle: 'ignored' } }));
+  t('gemini: keeps the latest resumable handle only', c.resumeHandle === 'h-1');
+  c.inTake = true;
+  c._onMessage(JSON.stringify({ goAway: { timeLeft: '10s' } }));
+  await new Promise(r => setTimeout(r, 10));
+  t('gemini: on "going away", reconnects with the handle', opened.join() === 'h-1');
+  t('gemini: mid-take, keeps listening on the new connection', sent.at(-1)?.realtimeInput?.activityStart !== undefined);
+  t('gemini: the session carries on', c.state === 'live' && !c.reconnecting);
+
+  const failing = coachWith('gemini');
+  let reason = null;
+  failing.c.onState = ({ state, reason: r }) => { if (state === 'off') reason = r; };
+  failing.c.resumeHandle = 'h-2';
+  failing.c._socket = async () => { throw new Error('refused'); };
+  const errors = []; failing.c.onError = e => errors.push(e.message);
+  await failing.c._resume();
+  t('gemini: if resuming fails, the coach stops and says why', reason === 'closed' && /could not be resumed/.test(errors[0] || ''));
+}
+
+/* ---------- a cancelled take: back to conversation, no review ---------- */
+for (const provider of ['gemini', 'xai', 'openai']) {
+  const { c, sent } = coachWith(provider);
+  c.beginTake(); const before = sent.length;
+  c.cancelTake();
+  const after = sent.slice(before);
+  t(`${provider}: a cancelled take asks for no review`, !JSON.stringify(after).includes('take has ended') && !after.some(m => m.type === 'response.create'));
+  t(`${provider}: and the coach is back in conversation`, c.state === 'live' && !c.inTake && after.length >= 1);
+  const n = sent.length; c.cancelTake();
+  t(`${provider}: cancelling with no take open sends nothing`, sent.length === n);
+}
+
 /* ---------- the review text ---------- */
 {
   t('review: pace and fillers in plain words', /pace 171 words a minute \(aim 130 to 150\)/.test(review) && /fillers 2\.0% of words/.test(review));

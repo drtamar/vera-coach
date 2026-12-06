@@ -70,7 +70,8 @@ export async function mintVoicePass({ choice, instructions, fetchImpl = fetch, n
           uses: 1,
           expireTime: new Date(now + PASS_SECONDS * 1000).toISOString(),
           newSessionExpireTime: new Date(now + 60_000).toISOString(),
-          liveConnectConstraints: { model: `models/${model}`, config: { responseModalities: ['AUDIO'] } },
+          // the same pass may resume the session on a new connection within its lifetime
+          liveConnectConstraints: { model: `models/${model}`, config: { responseModalities: ['AUDIO'], sessionResumption: {} } },
         }),
       });
     } else if (provider === 'openai') {

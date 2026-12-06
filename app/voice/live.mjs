@@ -21,12 +21,13 @@ const XAI_WS = 'wss://api.x.ai/v1/realtime';
 const OPENAI_CALLS = 'https://api.openai.com/v1/realtime/calls';
 const OUT_RATE = 24000;
 const FRAME_EVERY_MS = { gemini: 1500, openai: 8000 };
+const BETWEEN_TAKES_FRAME_MS = 30_000;
 
 /* ---------------- pure pieces (tested in Node) ---------------- */
 
 export const geminiUrl = (token) => `${GEMINI_WS}?access_token=${encodeURIComponent(token)}`;
 
-export function geminiSetup({ model, voice, instructions }) {
+export function geminiSetup({ model, voice, instructions, handle = null }) {
   return { setup: {
     model: `models/${model}`,
     generationConfig: { responseModalities: ['AUDIO'], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } } },
@@ -34,6 +35,10 @@ export function geminiSetup({ model, voice, instructions }) {
     // VERA decides when you have finished speaking, so a take is one long turn
     realtimeInputConfig: { automaticActivityDetection: { disabled: true } },
     outputAudioTranscription: {},
+    // Without compression a session with voice AND video is cut off after 2 minutes.
+    contextWindowCompression: { slidingWindow: {} },
+    // A connection lasts about 10 minutes; resumption carries the session onto the next one.
+    sessionResumption: handle ? { handle } : {},
   } };
 }
 
@@ -129,20 +134,47 @@ export class LiveCoach {
 
   /* ----- WebSocket services: Gemini and Grok ----- */
 
-  async _websocket() {
+  /** Open (or, for Gemini, re-open with a resumption handle) the service's WebSocket. */
+  async _socket(handle = null) {
     const { provider, token } = this.pass;
-    const inRate = provider === 'gemini' ? 16000 : OUT_RATE;
     const ws = provider === 'gemini' ? new WebSocket(geminiUrl(token)) : new WebSocket(XAI_WS, [`xai-client-secret.${token}`]);
-    this.ws = ws;
-    this._closers.push(() => { try { ws.close(); } catch {} });
     await new Promise((resolve, reject) => {
       ws.onopen = resolve;
       ws.onerror = () => reject(Object.assign(new Error(`${provider}: could not connect to the live voice service.`), { code: 'upstream' }));
     });
     ws.onerror = () => this.onError(new Error(`${provider}: the connection failed.`));
-    ws.onclose = () => { if (this.state !== 'off') this.stop('closed'); };
+    // only the current connection ending is the end of the session — not one we are moving off
+    ws.onclose = () => { if (this.ws === ws && !this.reconnecting && this.state !== 'off') this.stop('closed'); };
     ws.onmessage = (ev) => this._onMessage(ev.data);
-    this._send(provider === 'gemini' ? geminiSetup(this.pass) : xaiSessionUpdate(this.pass));
+    this.ws = ws;
+    this._send(provider === 'gemini' ? geminiSetup({ ...this.pass, handle }) : xaiSessionUpdate(this.pass));
+    return ws;
+  }
+
+  /** Gemini is about to close this connection: carry the session onto a new one. */
+  async _resume() {
+    if (this.reconnecting || this.state === 'off' || !this.resumeHandle) return;
+    this.reconnecting = true;
+    const old = this.ws;
+    try {
+      await this._socket(this.resumeHandle);
+      try { old.close(); } catch {}
+      if (this.vad) this.vad.on = false;
+      if (this.inTake) this._send({ realtimeInput: { activityStart: {} } });   // keep listening to the take
+    } catch {
+      this.reconnecting = false;
+      this.onError(new Error('The voice service ended the session and it could not be resumed. Turn the coach on again.'));
+      this.stop('closed');
+      return;
+    }
+    this.reconnecting = false;
+  }
+
+  async _websocket() {
+    const { provider } = this.pass;
+    const inRate = provider === 'gemini' ? 16000 : OUT_RATE;
+    await this._socket();
+    this._closers.push(() => { try { this.ws?.close(); } catch {} });
 
     // playback: one 24 kHz context, chunks scheduled back to back
     this.playCtx = new AudioContext({ sampleRate: OUT_RATE });
@@ -181,6 +213,8 @@ export class LiveCoach {
   _onMessage(raw) {
     let m; try { m = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw)); } catch { return; }
     // Gemini
+    if (m.sessionResumptionUpdate?.resumable && m.sessionResumptionUpdate.newHandle) { this.resumeHandle = m.sessionResumptionUpdate.newHandle; return; }
+    if (m.goAway) { this._resume(); return; }
     if (m.serverContent) {
       const sc = m.serverContent;
       for (const p of sc.modelTurn?.parts || []) if (p.inlineData?.data && /audio\/pcm/.test(p.inlineData.mimeType || '')) this._play(p.inlineData.data);
@@ -270,8 +304,12 @@ export class LiveCoach {
     canvas.width = 480; canvas.height = 360;
     const g = canvas.getContext('2d');
     const every = FRAME_EVERY_MS[this.pass.provider] || 2000;
+    let last = 0;
     const tick = () => {
       if (this.state === 'off' || !video.videoWidth) return;
+      // OpenAI keeps every picture in the conversation, and each one costs: often during a take, rarely between
+      if (this.pass.provider === 'openai' && !this.inTake && performance.now() - last < BETWEEN_TAKES_FRAME_MS) return;
+      last = performance.now();
       g.drawImage(video, 0, 0, canvas.width, canvas.height);
       canvas.toBlob(async (blob) => {
         if (!blob || this.state === 'off') return;
@@ -332,6 +370,17 @@ export class LiveCoach {
       this._send(p === 'xai' ? xaiSessionUpdate(this.pass) : openaiTakeMode(false));
       this._send({ type: 'response.create' });
     }
+    this._set('live', { sending: { voice: true, camera: !!this.pass.sees } });
+  }
+
+  /** A take that was cancelled or voided: back to conversation, no review. */
+  cancelTake() {
+    if (!this.inTake) return;
+    this.inTake = false;
+    const p = this.pass.provider;
+    if (p === 'gemini') this._send({ realtimeInput: { activityEnd: {} } });
+    else if (p === 'xai') { this._send({ type: 'input_audio_buffer.clear' }); this._send(xaiSessionUpdate(this.pass)); }
+    else this._send(openaiTakeMode(false));
     this._set('live', { sending: { voice: true, camera: !!this.pass.sees } });
   }
 

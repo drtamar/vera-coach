@@ -1033,6 +1033,7 @@ async function measurePhase(secs, drill = null, proto = null, pre = null) {
     st.live = true; audioOk = true;
     st.t0 = performance.now();            // the phase starts when the devices are live, not before
     $('#runCard').dataset.live = '1';
+    if (liveCoach?.state === 'live') liveCoach.beginTake();   // the coach listens, and only corrects
     $('#micTag').textContent = vision ? 'mic + camera live' : 'mic live'; $('#micTag').classList.remove('off');
     $('#camPreview').hidden = !vision;
   } catch (e) {
@@ -1065,13 +1066,15 @@ async function measurePhase(secs, drill = null, proto = null, pre = null) {
     proto.script(ctx).catch(() => {});
   }
   await waitPhase(st, secs);
-  if (phaseState !== st) { $('#protoPanel').hidden = true; return null; }   // cancelled mid-phase
+  if (phaseState !== st) { $('#protoPanel').hidden = true; liveCoach?.cancelTake(); return null; }   // cancelled mid-phase
   stopSpeech();
   $('#protoPanel').hidden = true;
   const dead = sensing.audioDead();
   const t = sensing.stop(); st.live = false;
   stopPhase();
   $('#camPreview').hidden = true;
+  if (dead) liveCoach?.cancelTake();
+  else if (liveCoach?.state === 'take') liveCoach.endTake(describeTake(t));
   if (dead) {
     $('#phaseNote').innerHTML = `<div class="note bad">The audio stream went silent for that phase — the browser suspended it, or nothing reached the microphone. Measuring it would be inventing numbers, so this phase is void. Run it again.</div>`;
     return null;
