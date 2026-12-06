@@ -34,7 +34,7 @@ export const RUNTIME_FILES = [
   'registry/drills.json',
   // studio also drives the live acoustic pipeline
   ...(PAGE === 'studio' ? ['app/sensing/audio.mjs', 'app/sensing/vision.mjs', 'app/sensing/pipeline.mjs',
-       'app/coaching/live.mjs', 'app/coaching/session.mjs', 'app/coaching/protocols.mjs',
+       'app/coaching/live.mjs', 'app/coaching/session.mjs', 'app/coaching/protocols.mjs', 'app/voice/live.mjs', 'app/voice/pcm-worklet.js',
        'registry/prompts.json',
        'app/coaching/persona.mjs', 'app/voice/speak.mjs'] : []),
 ];

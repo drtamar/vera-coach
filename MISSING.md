@@ -1,65 +1,32 @@
 # What's missing
 
-Audited against the code on 2026-10-02, not from memory; §1 re-measured on 2026-12-05. Every claim below was
+Audited against the code on 2026-10-02, not from memory; §1 rewritten on 2026-12-06 for VERA on your own server. Every claim below was
 checked by running something; where a count appears, a script produced it.
 
 Ordered by what blocks the most.
 
 ---
 
-## 1. Blocking — the artifact frame grants neither camera nor microphone
+## 1. Where VERA runs — decided and built
 
-**Probed on 2026-12-05 in the real artifact viewer, not a local server.** A probe page
-published as an artifact reported, from inside the frame:
+A claude.ai page cannot use a camera or microphone (probed in the real viewer, 2026-12-05),
+and a Claude subscription only works inside claude.ai. So VERA moved to **your own server**:
+one page that measures, coaches and keeps progress. Phase by phase, each pushed and tested:
 
-| Check | Result |
-|---|---|
-| `permissionsPolicy.allowsFeature('camera')` | `false` |
-| `permissionsPolicy.allowsFeature('microphone')` | `false` |
-| Console | `Permissions policy violation: microphone is not allowed in this document.` (same for camera) |
-| Secure context, `getUserMedia` present | yes, yes — the API exists; the frame refuses it |
-| MediaPipe bundle + WASM served from the artifact's own origin | 200 · 0.13 MB, 0.21 MB, 9.0 MB `application/wasm` |
-| `FilesetResolver.forVisionTasks('./mp/wasm')` | loads |
-| Face / pose models (`.task`) as supporting files | **refused at publish**: a `.task` file is a zip archive, and artifacts accept no archive under any content type |
-
-This is not a permission the viewer can grant. Camera and microphone are not among the
-capabilities this account can declare for an artifact (the full list: `artifact`, `assets`,
-`comments`, `db`, `desktop`, `dictation`, `downloads`, `files`, `mcp`, `room`, `sample`,
-`tts`, `user`). The nearest is `dictation`: the platform holds the microphone and hands the
-page **words, never sound** — enough for pace, fillers and hedges, never for pitch, energy or
-silence. Web Speech recognition needs the microphone too, so it is blocked as well.
-
-What this means for the published studio, which every earlier mic test missed because they
-all ran on a local server:
-
-- [x] **It offered 3.1, 3.3 and 3.4 in a frame where they can never be measured**, and told
-      viewers to "allow" a microphone the frame forbids. Fixed: the studio reads the frame's
-      policy before rendering, offers only the 5 unmeasured drills there, and says why.
-      `tests/studio.test.mjs` runs the page under both policies and fails on the old build.
-- [x] **Decide where sensing runs.** Decided 2026-12-05: **the split.** The same studio page
-      is the **station** wherever the frame allows a microphone (locally with `npm run studio`,
-      or GitHub Pages) and the **coach** inside claude.ai. The station measures and gives a
-      result code; the coach imports it, records the session and reviews it through the
-      subscription. Only numbers cross, plus the words if the speaker ticks a box. See
-      `app/coaching/transfer.mjs`.
-- [x] **The vision half runs** — on the station, not in the artifact. Models load from their
-      own hosts there; a 1.1 phase runs real MediaPipe models on a camera in the browser suite.
-- [x] **Station: 16 of 21 drills runnable** (from 8). Coach: the 5 unmeasured run in place, and
-      each of the other 11 links to the station and is imported back.
-- [x] **The station is online.** Served from the public repo by the githack CDN, pinned to a
-      commit: `https://rawcdn.githack.com/drtamar/vera-coach/c3fb330…/studio/index.html`. Checked
-      in a browser: station mode, 16 drills, the deep link, real models loading in ~8 s, the
-      camera preview. `tests/assets.test.mjs` checks it keeps serving the right content types.
-      Turning on Pages here was refused three ways (GitHub API, a `gh-pages` push, a Vercel
-      project) — none is open to this session.
-- [ ] **The CDN shows a one-click "Open the page" notice** before the station, and is a third
-      party. GitHub Pages removes both — Settings → Pages → *Deploy from a branch* → `main` /
-      `(root)` — then point `STATION_URL` in `studio/index.html` at it.
-- [ ] **The station link is pinned to a commit.** When station code changes, re-pin
-      `STATION_URL` and republish the coach.
-- [ ] **The 3 camera live cues still never fire** — `lens_contact_lost`, `hands_dropped`,
-      `excessive_sway`. Drill phases now use the camera; the Practice take's live-coaching loop
-      is still audio-only.
+- [x] **Your own server** (`server/app.mjs`, `deploy/`): password sign-in, progress on the
+      server, HTTPS through Caddy. Built and run end to end in Docker before release.
+- [x] **Any AI** (`server/providers.mjs`): Claude, OpenAI, Grok, Gemini or an open model,
+      chosen per job; a monthly spending cap.
+- [x] **Live voice coach** (`app/voice/live.mjs`): hears and (Gemini, OpenAI) sees you,
+      corrects you out loud, reviews each take. Off until you switch it on and say yes.
+- [x] **Learn from my sessions**: rate reviews; approved or corrected ones download as
+      training data. Off by default.
+- [x] **An independent review** found 8 defects after phase 3, two of them privacy breaks
+      ("off" not sticking while connecting; a cancelled drill leaving the camera on). All
+      fixed, each with a test confirmed to fail on the old code.
+- [ ] **Deploy it.** Only you can: a domain, a server, four commands (`deploy/README.md`).
+- [ ] **Research works only with Claude.** It needs a model with built-in web search; the
+      other providers' search is not wired yet.
 
 ## 2. Metrics nothing computes — 8 of 10 now built
 
@@ -110,6 +77,13 @@ bound and errs toward failing.
 
 Built, tested against fakes, never once exercised for real:
 
+- [ ] **No real AI has answered.** Every provider (chat, reviews, drills) and every live voice
+      service has been exercised only through fakes that speak its documented wire format.
+      Your first session with a key is the real test. If something is off, it will most
+      likely be a detail of one service's format.
+- [ ] **No real voice coach has spoken.** In particular OpenAI's WebRTC call is covered only
+      up to the messages it would send.
+
 - [ ] **No authenticated API request has ever completed.** Generation and research are covered
       against an injected fake for every failure path; no real call has been made.
       `npm run connect -- --verify` is free and settles it in seconds.
@@ -143,11 +117,9 @@ skipped whole categories. These came out of a second pass.
       key, works when model access is declined. Buttons appear only when a voice actually
       exists, because `speechSynthesis` can be present with an empty voice list and every
       button would be dead.
-- [ ] **Grok cannot be reached from a published page.** A consumer subscription authenticates
-      a person in that vendor's own app; there is no mechanism for a third-party page to act
-      as it. The only programmatic route is the xAI API with a key, which is a different
-      product and was explicitly ruled out. What *is* portable — the personality and the
-      voice — is built. If the provider itself matters, it needs a backend you host.
+- [x] ~~**Grok cannot be reached from a published page.**~~ Resolved by moving to your own
+      server: Grok is a provider for chat, reviews and drills, and its live voice (Ara) can be
+      the voice coach.
 - [ ] **The transcript path is Chromium-only.** Web Speech runs in Chrome and Edge. In Safari
       or Firefox there is no transcript, so `wpm`, `filler_density` and `hedge_density` are
       never produced — which silently removes **4 of the 8 runnable drills** (1.3, 3.2, 3.3,
@@ -170,8 +142,8 @@ frame, 7% of its 20ms tick, so main-thread DSP needs no worklet.
 
 ## 7. Product gaps
 
-- [ ] **Nothing survives a cleared cache.** Scripts, drill history, graduation streaks and the
-      efficacy model are all `localStorage`. No export, no sync, no account.
+- [x] ~~**Nothing survives a cleared cache.**~~ On your own server, progress is stored there
+      and follows you to any browser. (Run locally, it is still browser storage.)
 - [ ] **The efficacy model is invisible.** It learns which drills move your numbers and nothing
       ever shows you that. The product thesis is evidence over badges; this is the evidence.
 - [ ] **The on-ramp is orphaned.** `onramp/index.html` is documented and tested, and nothing
@@ -196,7 +168,8 @@ In `docs/PROVENANCE.md`, repeated here so they are not lost:
 - [ ] **No consent flow or data statement.** Face landmarking engages biometric handling under
       BIPA and GDPR. On-device processing answers most of it; explicit consent and a plain
       statement are still required.
-- [ ] **The artifact is private.** Sharing is a decision, not an oversight — but it is undecided.
+- [ ] **One person per server.** Other users need their own sign-in, separate progress, and a
+      way to pay for their AI use. Planned as "you first, others later".
 
 ---
 
@@ -206,5 +179,6 @@ For contrast, and because it is easy to lose track: the 21-drill registry with p
 graduation predicates, the composite scoring engine, the acoustic pipeline verified against
 synthesized ground truth, the three-tier learning layer with pruning, the cue governor, the
 bracketed drill session with real graduation streaks, platform and credential selection,
-and 473 tests across twelve suites including a privacy invariant that fails the build if any
-module combines media access with network egress.
+your own server with sign-in, any AI behind one interface, the live voice coach, rating
+reviews for training, and 1001 tests across twenty suites, including a privacy invariant that
+fails the build if anything but the voice coach — and that only after a yes — sends media.

@@ -186,6 +186,8 @@ const loadLocal = () => { try { return JSON.parse(localStorage.getItem(KEY)) || 
 const saveLocal = s => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch {} };
 let remote = null;                        // { version } when the server holds progress
 async function loadState() {
+  // your own server never shows VERA inside a frame; inside one (claude.ai), there is no server to ask
+  if (window.top !== window) return loadLocal();
   try {
     const r = await fetch('/api/progress', { headers: { 'x-vera': '1' } });
     if (r.status === 401) { location.href = '/login'; return new Promise(() => {}); }
@@ -506,7 +508,7 @@ const HIDE_CODES = new Set(['not_granted','sampling_disabled','not_declared','ca
 $('#v-write').append(frag(`
 <div class="card">
   <h2>Your coach</h2>
-  <p class="sub">Who is in your ear, and whether they read aloud. The model underneath is your own Claude subscription through this page — approved once, no key, nothing billed separately. Personality changes the register, never the honesty.</p>
+  <p class="sub">Who is in your ear, and whether they read aloud. The AI underneath is whichever one your server is set up with (or your Claude subscription, inside claude.ai). Personality changes the register, never the honesty.</p>
   <div class="row"><label for="personaSel">personality</label>
     <select id="personaSel" style="font-family:var(--body);font-size:13.5px;padding:6px;background:var(--sunk);color:var(--ink);border:1px solid var(--line);border-radius:6px"></select>
     <span></span></div>
@@ -923,6 +925,11 @@ const framePolicy = document.permissionsPolicy || document.featurePolicy;
 const MIC_FORBIDDEN = !!framePolicy?.allowsFeature && framePolicy.allowsFeature('microphone') === false;
 let audioOk = !MIC_FORBIDDEN;
 if (MIC_FORBIDDEN) { $('#micTag').textContent = 'mic blocked here'; $('#micTag').classList.add('off'); }
+/* The claude.ai version can never use a camera or microphone. Say where VERA really runs. */
+if (MIC_FORBIDDEN) document.body.insertAdjacentHTML('afterbegin', `<div class="note warn" role="note" style="margin:8px 16px">
+  <strong>VERA now runs on your own website</strong> — with your camera and microphone, a live voice coach, and any AI.
+  This claude.ai page can't hear or see you. Set it up with the guide:
+  <a href="https://github.com/drtamar/vera-coach/blob/main/deploy/README.md" target="_blank" rel="noopener">deploy/README.md</a>.</div>`);
 /* Exactly what measurePhase() returns below — not what is derivable in theory.
    A drill whose benchmark we never compute would fail forever with "not
    measured", so it must not be offered at all. Both sets come from the sensing

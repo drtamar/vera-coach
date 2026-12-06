@@ -7,9 +7,14 @@ Most camera coaching is encouragement. This measures gaze fixation, blink rate, 
 placement, pitch range, terminal inflection, pacing and disfluency, scores them against
 published benchmarks, and picks your next drill from the dimension you are actually worst at.
 
-> **Raw video and audio never leave your device.** Sensing runs client-side in WASM; only
-> derived numbers cross the wire. This is enforced by a test, not a promise — see
-> [Privacy](#privacy).
+> **VERA's measuring never sends your video or audio anywhere.** It runs in your browser;
+> only numbers reach your server. The one exception is yours to switch on: the live voice
+> coach hears (and, with some services, sees) you while it is on. Both rules are enforced by a
+> test, not a promise — see [Privacy](#privacy).
+
+**Run it on your own server:** [`deploy/README.md`](deploy/README.md) — a domain, Docker, four
+commands. You sign in with your own password; progress lives on your server; any AI can be the
+coach.
 
 ## What it measures
 
@@ -107,12 +112,19 @@ works while pruning the inert ones.
 
 ## Privacy
 
-`tests/privacy.test.mjs` statically asserts that no sensing module contains network egress,
-that no module anywhere combines media access with a network call (including `server/`, the
-half that *will* make network calls), and that the telemetry vector carries nothing but
-numbers — exercising the real `summarize()` with a transcript it must consume and never
-return, and the result code that carries a session to the coach. It is the one test that
-must never be allowed to fail.
+`tests/privacy.test.mjs` asserts that no sensing module contains network egress, that no
+module anywhere combines media access with a network call (including `server/`), and that the
+telemetry vector carries nothing but numbers — exercising the real `summarize()` with a
+transcript it must consume and never return. It is the one test that must never be allowed
+to fail.
+
+The live voice coach is the one, deliberate exception, and the same suite fences it in: only
+`app/voice/live.mjs` may open a live connection; the measuring modules never import it; and
+it refuses to touch the network, the microphone or the camera without an explicit yes, then
+releases everything when switched off — including when switched off mid-connection.
+
+Saved reviews ("Learn from my sessions", off by default) keep words and numbers on your own
+server, never sound or video.
 
 Face landmarking touches biometric handling under BIPA and GDPR. On-device processing answers
 most of it; explicit recording consent and a plain data statement are still required before
@@ -126,6 +138,11 @@ app/sensing/           vision.mjs + audio.mjs (pure, testable) · pipeline.mjs (
 app/scoring/           composite score, graduation predicates, three-session gating
 app/learning/          effect estimation, Thompson selection, pruning
 server/tools.mjs       VERA's 8 tools + the schema gate on generated drills
+server/app.mjs         your own server: sign-in, progress, AI endpoints, spending cap, ratings
+server/providers.mjs   any AI behind one interface: Claude, OpenAI, Grok, Gemini, open models
+server/voice.mjs       short-lived passes for the live voice services
+app/voice/live.mjs     the live voice coach in the browser (the only module that streams)
+deploy/                Docker + Caddy (automatic HTTPS) and the step-by-step guide
 bin/connect.mjs        account connection: inspect, guide, verify
 sandbox/               local bench — real modules, mock model, no credentials
 app/coaching/live.mjs  in-take cue governor: sustain, hysteresis, cooldown, budget, priority
@@ -209,29 +226,26 @@ faces users.
 ## Studio
 
 ```bash
-npm run studio             # http://127.0.0.1:4173/studio/index.html — the station
-npm run studio:build       # flatten for publishing as the coach
+npm run studio             # http://127.0.0.1:4173/studio/index.html — local, no sign-in
+npm start                  # your own server (see deploy/README.md for the real setup)
 ```
 
-### Station and coach
+### On your own server
 
-One page, two roles, because no single place can hold both halves. A claude.ai artifact
-frame grants **neither camera nor microphone** (probed in the real viewer, `MISSING.md` §1),
-and the coach that runs on your Claude subscription exists **only** inside claude.ai.
+The studio is one page that does everything: measures you with your camera and microphone,
+coaches you through whichever AI you choose, and keeps your progress on your server. Set it up
+with [`deploy/README.md`](deploy/README.md).
 
-- **Station**: this page anywhere the frame allows a microphone. It's live at
-  `https://rawcdn.githack.com/drtamar/vera-coach/c3fb3309e554aab188544359bdb7d6e9319d9652/studio/index.html`,
-  served straight from this public repo by a CDN and pinned to a commit. The CDN shows a
-  one-click "Open the page" notice first. Locally: `npm run studio`. It holds the camera and
-  microphone, runs the drill, and gives you a **result code**.
-- **Coach**: the same page published in claude.ai. Paste the code under *Drills → Bring in a
-  result*; it records the session (streak, graduation, the learning model) and the coach
-  reviews it. Each measured drill there links to the station, opened on that drill.
+- **Any AI**, chosen per job: Claude, OpenAI, Grok, Gemini, or an open model on your own
+  hardware (`server/providers.mjs`). A monthly spending cap stops calls when reached.
+- **A live voice coach** (Practice tab): corrections out loud during a take, a spoken review
+  after it. Gemini hears and sees you; OpenAI hears you and sees a picture every few seconds;
+  Grok (voice Ara) hears you. Off until you switch it on and say yes.
+- **Learn from my sessions** (off by default): rate each review; approved or corrected ones
+  download as training data for a future coach of your own.
 
-Only numbers cross: a code holds no audio, no frames, and no words unless you tick
-*Include the words I said*. A damaged code is refused, values no real measurement could
-produce are dropped and named, and a code counts once. A code can be typed by hand, so it is
-a record of practice, not proof of it.
+Run locally with `npm run studio` (no sign-in, no AI, progress in the browser). The older
+claude.ai version cannot use a camera or microphone; it remains only as a pointer here.
 
 The product UI, four sections:
 
@@ -254,14 +268,12 @@ The product UI, four sections:
   goes to the learning model. Graduation needs it held across three consecutive sessions.
 - **Bench** — scoring sliders, the bandit simulation, and the live generation prompt.
 
-Published it needs the `sample` capability for the chat and the coaching. **Everything else
-works without it** — script writing by hand, the prompter, pace telemetry, drills and the
-bench all run with no model access at all, and the page says so rather than offering dead
-buttons. The microphone is likewise a bonus — and **the published artifact never has one.**
-The studio reads the frame's policy up front: in claude.ai it is the coach and sends you to
-the station to be measured; anywhere else it is the station and hears you.
+The AI is optional. **Everything else works without it** — script writing by hand, the
+prompter, measuring, drills and the bench all run with no model access at all, and the page
+says so rather than offering dead buttons.
 
-The script lives in browser storage only — per viewer, not synced, not visible to anyone
+On your own server, progress (script included) is saved there and follows you to any
+browser. Run locally, the script lives in browser storage only — per viewer, not synced, not visible to anyone
 else. There is a Copy button because that is a real limitation, not a detail.
 
 ## Running a drill
@@ -277,7 +289,7 @@ is what lets day-to-day variance cancel instead of being credited to the drill. 
 only afterwards would produce a number that looks like evidence and is not, and a run without
 a baseline says plainly that nothing was learned from it.
 
-Sixteen of the twenty-one drills run on the station: five that need no measuring, seven on
+Sixteen of the twenty-one drills can be measured: five that need no measuring, seven on
 the microphone (1.3, 3.1–3.4, 5.1, 5.3) and four that need the camera too (1.1, 1.2, 2.1,
 2.2). Five protocol drills script the phase itself — a 3-2-1 countdown, three shrinking
 rounds, a hostile question spoken aloud, a "conclude in sixty seconds" cue — and measure from
@@ -366,14 +378,18 @@ npm test            # all suites; the browser suite skips if playwright is absen
 npm i && npm test   # includes the on-ramp browser suite
 ```
 
-679 tests: scoring and learning (77), sensing against synthesized ground truth (88), the
-privacy invariant (49), every remote asset the camera pipeline loads actually exists (7),
-tool schemas (21), the live cue governor (33), drill sessions (41), result codes (36), drill
-protocols on a virtual clock (39), voice and personas (48), auth and platform gating (51),
-drill generation (58), technique research (45), real-SDK integration (10), the sandbox in a
-real browser (24), on-ramp UI (21), and the studio in a real browser (31): both frame
-policies, a full station session on a fake microphone, a camera phase with the real models,
-and a station code imported into the coach.
+1001 tests: scoring and learning (77), sensing against synthesized ground truth (88), the
+privacy invariant (64), remote assets exist (7), tool schemas (21), the live cue governor (33),
+drill sessions (41), your own server (118), AI providers — one contract, five adapters (89),
+result codes (36), drill protocols on a virtual clock (39), voice and personas (48), the live
+voice coach (75), auth and platform gating (51), drill generation (58), technique research
+(45), real-SDK integration (10), the sandbox in a real browser (24), on-ramp UI (21), and the
+studio in a real browser (56): sign-in, progress on the server, a full session on a fake
+microphone, a camera phase with the real models, the coach answering through the server, the
+live voice coach against a fake Gemini service, and rating a review into the training file.
+
+The server tests were also run against the code before each security fix, to confirm they
+catch what they claim to.
 
 The integration suite puts the actual SDK in the path and inspects what reaches the wire,
 because every other suite injects a fake client and therefore validates this project's
@@ -386,22 +402,19 @@ source cannot produce a usable drill.
 
 ## Status
 
-Working and tested: the drill registry, sensing arithmetic, scoring, all three learning
-tiers, tool schemas, the beginner on-ramp, and the studio as station and coach.
+Working and tested: the drill registry, sensing, scoring, all three learning tiers, the
+beginner on-ramp, your own server (sign-in, progress, any AI, spending cap), the live voice
+coach, and rating reviews for training. 16 of 21 drills are measurable.
 
 Not yet done (the full list is `MISSING.md`):
 
-- **No real face or voice has been measured.** The camera pipeline runs real models on a
-  browser's synthetic camera, and drill sessions run on a fake microphone; a person in front of
-  a lens is the one check only you can do.
-- **The station is served by a third-party CDN** (githack), which shows a one-click notice
-  first. GitHub Pages would remove that — Settings → Pages → `main` / root — but it cannot be
-  switched on from here.
-- **Neither generation nor research has completed a real request.** The path is verified as
-  far as the network — the real SDK accepts the request body, every documented parameter
-  survives onto the wire, and a genuine 401 classifies correctly — but no authenticated call
-  has been made. `npm run smoke` makes two real requests when you have a credential; it is
-  the only thing here that spends money and refuses to run without `VERA_LIVE=1`.
+- **No real person and no real AI has been tested.** The camera pipeline has run real models
+  on a browser's synthetic camera; sessions have run on a fake microphone; every AI service
+  has been exercised through fakes that speak its documented format. Your first session on
+  your server, with a key, is the real test.
+- **5 drills are blocked**, each by one named measurement (`MISSING.md` §2).
+- `npm run smoke` makes two real Claude requests when you have a credential; it is the only
+  test that spends money and refuses to run without `VERA_LIVE=1`.
 
 ## Honesty
 
