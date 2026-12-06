@@ -134,8 +134,8 @@ let cookie;
   t('progress: and nothing was lost', (await (await req('/api/progress', { cookie })).json()).state.drills['1.3'].streak === 1);
   t('progress: a write without the app header is refused', (await req('/api/progress', { method: 'PUT', cookie, app: false, body: { state: {}, version: 1 } })).status === 400);
   t('progress: not an object is refused', (await req('/api/progress', { method: 'PUT', cookie, body: { state: [1], version: 1 } })).status === 400);
-  const big = await req('/api/progress', { method: 'PUT', cookie, body: { state: { x: 'a'.repeat(3 * 1024 * 1024) }, version: 1 } }).catch(() => null);
-  t('progress: an oversized write is refused', !big || big.status === 413 || big.status === 400, String(big?.status));
+  const big = await req('/api/progress', { method: 'PUT', cookie, body: { state: { x: 'a'.repeat(3 * 1024 * 1024) }, version: 1 } }).catch(e => ({ status: 'network error: ' + e.message }));
+  t('progress: an oversized write gets a clear 413, not a dropped connection', big.status === 413, String(big.status));
   const logout = await req('/api/logout', { method: 'POST', cookie, body: {} });
   t('logout: clears the cookie', /vera_session=;/.test(logout.headers.get('set-cookie') || ''));
 }
@@ -214,6 +214,44 @@ let cookie;
   t('ai: failed calls are not billed', st3.month.calls === 0);
   t('ai: the default cap is $25 a month', st3.cap.usd === 25);
   await new Promise(r => aiApp2.close(r));
+}
+
+/* ---------- password guesses sent all at once are still counted ---------- */
+{
+  const burst = await createApp({ passwordHash: hash, sessionSecret: SECRET, dataDir: mkdtempSync(join(tmpdir(), 'vera-burst-')), secureCookies: false,
+                                  loginLimit: { attempts: 5, windowMs: 60000 } });
+  await new Promise(r => burst.listen(0, '127.0.0.1', r));
+  const at = `http://127.0.0.1:${burst.address().port}/api/login`;
+  const statuses = await Promise.all(Array.from({ length: 40 }, () => fetch(at, { method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-vera': '1' }, body: '{"password":"wrong guess"}' }).then(r => r.status)));
+  const checked = statuses.filter(x => x === 401).length;
+  t('throttle: 40 guesses at once — only the first 5 are checked', checked === 5 && statuses.filter(x => x === 429).length === 35, `${checked} checked`);
+  await new Promise(r => burst.close(r));
+}
+
+/* ---------- malformed chat, and an answer cut off half way ---------- */
+{
+  let behaviour = 'ok';
+  const fake = { name: 'anthropic', model: 'claude-opus-5-5', async chat({ onText }) {
+    onText('a'.repeat(400));
+    if (behaviour === 'cut') throw Object.assign(new Error('connection lost'), { name: 'LLMUpstream' });
+    return { text: 'a'.repeat(400), usage: { input: 10, output: 100 }, model: 'claude-opus-5-5' };
+  } };
+  const a2 = await createApp({ passwordHash: hash, sessionSecret: SECRET, dataDir: mkdtempSync(join(tmpdir(), 'vera-cut-')), secureCookies: false,
+                               env: {}, aiFor: () => ({ adapter: fake }) });
+  await new Promise(r => a2.listen(0, '127.0.0.1', r));
+  const at = `http://127.0.0.1:${a2.address().port}`;
+  const c = 'vera_session=' + makeSession(SECRET, 'me');
+  const ask = body => fetch(at + '/api/ai/complete', { method: 'POST', headers: { 'content-type': 'application/json', 'x-vera': '1', cookie: c }, body: JSON.stringify(body) });
+  for (const [why, input] of [['a bad role', [{ role: 'system', content: 'x' }]], ['non-text content', [{ role: 'user', content: 5 }]], ['starting with the assistant', [{ role: 'assistant', content: 'x' }, { role: 'user', content: 'y' }]], ['an empty list', []]]) {
+    const r = await ask({ task: 'chat', input });
+    t(`ai: ${why} is a plain 400 before any streaming`, r.status === 400 && /json/.test(r.headers.get('content-type')), String(r.status));
+  }
+  behaviour = 'cut';
+  await (await ask({ task: 'chat', input: 'x'.repeat(4000) })).text();
+  const m = (await (await fetch(at + '/api/ai/status', { headers: { cookie: c } })).json()).month;
+  t('ai: an answer cut off half way still counts toward the cap (estimated)', m.calls === 1 && m.tokens === 1000 + 100 && m.cost > 0 && /estimated/.test(m.rows[0].model), JSON.stringify(m));
+  await new Promise(r => a2.close(r));
 }
 
 /* ---------- the live voice coach's pass ---------- */

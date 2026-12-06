@@ -59,7 +59,10 @@ const fail = (msg, status) => Object.assign(new Error(msg), { name: status === 4
  * Ask the service for a pass. Returns what the browser needs and nothing more —
  * the real key is used here and never returned.
  */
-export async function mintVoicePass({ choice, instructions, fetchImpl = fetch, now = Date.now() }) {
+export async function mintVoicePass({ choice, instructions, fetchImpl = fetch, now = Date.now(), maxMinutes = 20 }) {
+  // Gemini resumes a session on a new connection about every 10 minutes using the same
+  // pass, so it must last the whole session. The others only need it to connect.
+  const sessionSeconds = Math.min(3600, Math.max(PASS_SECONDS, (maxMinutes + 2) * 60));
   const { provider, model, voice, sees, key } = choice;
   let res, body;
   try {
@@ -68,7 +71,7 @@ export async function mintVoicePass({ choice, instructions, fetchImpl = fetch, n
         method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify({
           uses: 1,
-          expireTime: new Date(now + PASS_SECONDS * 1000).toISOString(),
+          expireTime: new Date(now + sessionSeconds * 1000).toISOString(),
           newSessionExpireTime: new Date(now + 60_000).toISOString(),
           // the same pass may resume the session on a new connection within its lifetime
           liveConnectConstraints: { model: `models/${model}`, config: { responseModalities: ['AUDIO'], sessionResumption: {} } },
@@ -107,6 +110,6 @@ export async function mintVoicePass({ choice, instructions, fetchImpl = fetch, n
   if (!token || typeof token !== 'string') throw fail(`${provider}: no pass in the answer.`);
   return {
     provider, model, voice, sees, instructions, token,
-    expiresAt: provider === 'gemini' ? Math.floor(now / 1000) + PASS_SECONDS : body.expires_at ?? null,
+    expiresAt: provider === 'gemini' ? Math.floor(now / 1000) + sessionSeconds : body.expires_at ?? null,
   };
 }

@@ -214,6 +214,7 @@ async function pushRemote() {
       document.body.insertAdjacentHTML('afterbegin', `<div class="note warn" role="alert" style="margin:8px 16px">Your progress was changed in another tab or on another device. Nothing here was saved over it. <a href="">Reload</a> to continue from the latest.</div>`);
     }
     else if (r.status === 401) { location.href = '/login'; }
+    else if (r.status === 413) { remote.stale = true; setSync('too large to save — use Clear history under Your takes', true); }
     else { remote.dirty = true; setSync('not saved — retrying', true); }
   } catch { remote.dirty = true; setSync('offline — not saved yet', true); }
   remote.inFlight = false;
@@ -410,6 +411,8 @@ function setupVoice() {
     try { await liveCoach.start({ consent: true, persona: state.persona, custom: state.customPersona }); } catch {}
   };
 }
+
+addEventListener('pagehide', () => { if (liveCoach && liveCoach.state !== 'off') liveCoach.stop('closed'); });
 
 /** One door for both: the server when hosted, the claude.ai capability otherwise. */
 const ai = (task, input, opts) => serverAI ? serverSample(task, input, opts) : sample(input, opts);
@@ -949,8 +952,9 @@ $('#phaseBtn').onclick = async () => {
     ? `<div class="note ok">Run the drill as written. ${run.drill.intervention_cues?.[0] ? 'If you slip: ' + esc(run.drill.intervention_cues[0].say) : ''}</div>`
     : `<div class="note ok">Speak freely for ${secs} seconds — this is the measurement, not the drill.</div>`;
 
+  const myRun = run;
   const telemetry = await measurePhase(secs, run.drill, proto, run.pre);
-  if (!run) return;                                   // cancelled mid-phase
+  if (!run || run !== myRun) return;                  // cancelled, or a new drill started since
   if (telemetry === null) {                           // void phase — repeat it, do not score it
     run.phase = next === 'baseline' ? 'idle' : next === 'drill' ? 'baseline' : 'drill';
     renderPhaseBar(); $('#phaseBtn').disabled = false;
@@ -1030,6 +1034,8 @@ async function measurePhase(secs, drill = null, proto = null, pre = null) {
   if (phaseState !== st) return null;     // cancelled while loading
   try {
     await sensing.start(vision ? $('#camPreview') : null, { vision });
+    // cancelled while the devices were opening: give them back, and leave the page alone
+    if (phaseState !== st) { try { sensing.stop(); } catch {} $('#camPreview').hidden = true; return null; }
     st.live = true; audioOk = true;
     st.t0 = performance.now();            // the phase starts when the devices are live, not before
     $('#runCard').dataset.live = '1';

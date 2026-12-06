@@ -222,10 +222,12 @@ function codeFor(err) {
     default: return 'upstream';
   }
 }
+/* Past the limit the rest is read and dropped, not cut off: cutting the connection
+   would turn a clear "too large" into a network error the page keeps retrying. */
 const readBody = (req) => new Promise((resolve, reject) => {
   let size = 0; const chunks = [];
-  req.on('data', c => { size += c.length; if (size > MAX_BODY) { reject(Object.assign(new Error('too large'), { status: 413 })); req.destroy(); } else chunks.push(c); });
-  req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+  req.on('data', c => { size += c.length; if (size <= MAX_BODY) chunks.push(c); });
+  req.on('end', () => size > MAX_BODY ? reject(Object.assign(new Error('too large'), { status: 413 })) : resolve(Buffer.concat(chunks).toString('utf8')));
   req.on('error', reject);
 });
 
@@ -276,15 +278,18 @@ export async function createApp({
     if (path === '/api/login') {
       if (req.method !== 'POST' || !fromApp(req)) return send(res, 400, { error: 'bad request' });
       const ip = ipOf(req), t = now();
+      // Counted the moment it arrives, before any waiting: guesses sent in parallel all
+      // count, instead of each reading the same old tally and overwriting the others.
       const recent = (failures.get(ip) || []).filter(x => t - x < loginLimit.windowMs);
       if (recent.length >= loginLimit.attempts) return send(res, 429, { error: 'too many attempts' });
+      recent.push(t);
+      failures.set(ip, recent);
       let password = '';
-      try { password = JSON.parse(await readBody(req)).password; } catch { return send(res, 400, { error: 'bad request' }); }
+      try { password = JSON.parse(await readBody(req)).password; } catch (e) { return send(res, e.status || 400, { error: 'bad request' }); }
       if (typeof password === 'string' && await verifyPassword(password, passwordHash)) {
         failures.delete(ip);
         return send(res, 200, { ok: true }, { 'set-cookie': cookie(makeSession(sessionSecret, user, 30, t), 30 * 86400) });
       }
-      failures.set(ip, [...recent, t]);
       return send(res, 401, { error: 'wrong password' });
     }
 
@@ -349,7 +354,7 @@ export async function createApp({
       const choice = voiceChoice(env);
       if (choice.error) return send(res, 503, { code: 'unavailable', error: choice.error });
       try {
-        const pass = await mintVoicePass({ choice, fetchImpl: voiceFetch, now: now(),
+        const pass = await mintVoicePass({ choice, fetchImpl: voiceFetch, now: now(), maxMinutes: Number(env.VERA_VOICE_MAX_MINUTES) || 20,
           instructions: voiceInstructions({ persona: body.persona, custom: typeof body.custom === 'string' ? body.custom.slice(0, 4000) : '', sees: choice.sees }) });
         return send(res, 200, { ...pass, maxMinutes: Number(env.VERA_VOICE_MAX_MINUTES) || 20 });
       } catch (err) {
@@ -392,7 +397,7 @@ export async function createApp({
     usd: env.VERA_MONTHLY_CAP_USD === undefined ? DEFAULT_CAP_USD : Number(env.VERA_MONTHLY_CAP_USD),
     tokens: env.VERA_MONTHLY_TOKEN_CAP ? Number(env.VERA_MONTHLY_TOKEN_CAP) : null,
   });
-  /** Over the cap? Checked before every call, so a month can overshoot by one call at most. */
+  /** Over the cap? Checked before every call: a month can overshoot by the calls already running. */
   function overBudget() {
     const m = store.month(now()), cap = budget();
     if (Number.isFinite(cap.usd) && cap.usd > 0 && m.cost >= cap.usd) return `This month's AI spend ($${m.cost.toFixed(2)}) reached the cap of $${cap.usd}. Raise VERA_MONTHLY_CAP_USD to continue.`;
@@ -402,15 +407,18 @@ export async function createApp({
 
   function toMessages(input) {
     if (typeof input === 'string') return [{ role: 'user', content: input }];
-    if (Array.isArray(input) && input.length <= 80) return input.map(m => ({ role: m?.role, content: m?.content }));
-    return null;
+    if (!Array.isArray(input) || !input.length || input.length > 80) return null;
+    const msgs = input.map(m => ({ role: m?.role, content: m?.content }));
+    // checked here, so a malformed request is a 400 — not an error halfway through a stream
+    if (msgs.some(m => !['user', 'assistant'].includes(m.role) || typeof m.content !== 'string') || msgs[0].role !== 'user') return null;
+    return msgs;
   }
 
   async function completeAI(req, res, body) {
     const task = body?.task;
     if (!['chat', 'review'].includes(task)) return send(res, 400, { error: 'task must be chat or review' });
     const messages = toMessages(body.input);
-    if (!messages) return send(res, 400, { error: 'input must be a string or a list of messages' });
+    if (!messages) return send(res, 400, { error: 'input must be a string, or a list of {role: user|assistant, content: string} starting with the user' });
     const chars = messages.reduce((a, m) => a + (typeof m.content === 'string' ? m.content.length : 0), 0);
     if (chars > MAX_PROMPT_CHARS) return send(res, 413, { code: 'prompt_too_large', error: 'That conversation got too long.' });
     const over = overBudget();
@@ -423,16 +431,25 @@ export async function createApp({
     const event = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
     const ctl = new AbortController();
     res.on('close', () => { if (!res.writableFinished) ctl.abort(); });
+    let streamed = '';
     try {
-      const out = await adapter.chat({ messages, onText: delta => event({ delta }), signal: ctl.signal });
+      const out = await adapter.chat({ messages, onText: delta => { streamed += delta; event({ delta }); }, signal: ctl.signal });
       const price = priceFor(adapter.name, out.model, env);
       const cost = costOf(out.usage, price);
       store.recordUsage({ at: now(), task, provider: adapter.name, model: out.model, input: out.usage.input, output: out.usage.output, cost });
       event({ done: true, provider: adapter.name, model: out.model, usage: out.usage, cost });
     } catch (err) {
-      event({ error: codeFor(err), message: String(err?.message || err).slice(0, 300) });
+      // Stopped or failed after the answer had started: those tokens were billed even
+      // though no usage report came back. Estimate them (about 4 characters a token) so
+      // the cap does not undercount.
+      if (streamed) {
+        const usage = { input: Math.ceil(chars / 4), output: Math.ceil(streamed.length / 4) };
+        store.recordUsage({ at: now(), task, provider: adapter.name, model: `${adapter.model} (estimated)`, ...usage,
+                            cost: costOf(usage, priceFor(adapter.name, adapter.model, env)) });
+      }
+      if (!res.writableEnded) event({ error: codeFor(err), message: String(err?.message || err).slice(0, 300) });
     }
-    res.end();
+    if (!res.writableEnded) res.end();
   }
 
   const server = http.createServer((req, res) => {

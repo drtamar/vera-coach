@@ -2,10 +2,11 @@
 FROM node:22-slim
 
 WORKDIR /app
+# VERA_TRUST_PROXY is set by docker-compose, where Caddy sits in front and sets the client
+# address itself. Run without a proxy, the image must not trust a header anyone can send.
 ENV NODE_ENV=production \
     PORT=8080 \
-    VERA_DATA_DIR=/data \
-    VERA_TRUST_PROXY=1
+    VERA_DATA_DIR=/data
 
 # the Claude SDK (an optional dependency); dev tools like the test browser are left out
 COPY package.json package-lock.json ./

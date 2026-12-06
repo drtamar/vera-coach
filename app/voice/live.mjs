@@ -108,28 +108,65 @@ export class LiveCoach {
     // nothing — no network, no microphone, no camera — before a yes
     if (consent !== true) throw Object.assign(new Error('The voice coach needs your OK first.'), { code: 'no_consent' });
     if (this.state !== 'off') return;
+    this._consent = { persona, custom };
+    // "off" pressed while this was still connecting must win: every step below checks
+    // it is still this run before going on, and gives back what it just opened if not.
+    const run = this._run = (this._run || 0) + 1;
+    const cancelled = () => this._run !== run;
     this._set('connecting');
     try {
-      const r = await this.fetch('/api/voice/session', { method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-vera': '1' }, body: JSON.stringify({ consent: true, persona, custom }) });
-      const pass = await r.json();
-      if (!r.ok) throw Object.assign(new Error(pass.error || `HTTP ${r.status}`), { code: pass.code || 'upstream' });
+      const pass = await this._pass();
+      if (cancelled()) return;
       this.pass = pass;
       this.startedAt = performance.now();
-      this.media = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: pass.sees ? { width: 640, height: 480, facingMode: 'user' } : false,
-      });
+      this.media = await this._devices(pass);
+      if (cancelled()) { this.media.getTracks().forEach(t => t.stop()); this.media = null; return; }
       if (pass.provider === 'openai') await this._openai();
       else await this._websocket();
-      if (pass.sees) this._frames();
+      if (cancelled()) { this._release(); return; }
+      if (this.pass.sees) this._frames();
       this._timers.push(setTimeout(() => this.stop('time_limit'), (pass.maxMinutes || 20) * 60_000));
-      this._set('live', { sending: { voice: true, camera: !!pass.sees } });
+      this._set('live', { sending: { voice: true, camera: !!this.pass.sees } });
     } catch (err) {
+      if (cancelled()) { this._release(); return; }
       await this.stop('failed');
       this.onError(err);
       throw err;
     }
+  }
+
+  /** A short-lived pass from our own server (it holds the real key). */
+  async _pass() {
+    const r = await this.fetch('/api/voice/session', { method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-vera': '1' }, body: JSON.stringify({ consent: true, ...this._consent }) });
+    const pass = await r.json();
+    if (!r.ok) throw Object.assign(new Error(pass.error || `HTTP ${r.status}`), { code: pass.code || 'upstream' });
+    return pass;
+  }
+
+  /** Microphone, and the camera if the service can see. No camera: the coach still hears, and says so. */
+  async _devices(pass) {
+    const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+    if (!pass.sees) return navigator.mediaDevices.getUserMedia({ audio, video: false });
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio, video: { width: 640, height: 480, facingMode: 'user' } });
+    } catch (err) {
+      if (!['NotAllowedError', 'NotFoundError', 'NotReadableError', 'OverconstrainedError'].includes(err?.name)) throw err;
+      const media = await navigator.mediaDevices.getUserMedia({ audio, video: false });
+      pass.sees = false;
+      pass.instructions += '\n\nThe camera is off for this session: you cannot see them. Coach by voice only.';
+      this.onError(new Error('No camera for the coach — it can hear you, but not see you, this session.'));
+      return media;
+    }
+  }
+
+  /** Give back everything opened so far, without the end-of-session bookkeeping. */
+  _release() {
+    this._timers.forEach(id => { clearTimeout(id); clearInterval(id); });
+    this._timers = [];
+    this.media?.getTracks().forEach(t => t.stop());
+    this.media = null;
+    for (const close of this._closers.splice(0)) close();
   }
 
   /* ----- WebSocket services: Gemini and Grok ----- */
@@ -157,7 +194,12 @@ export class LiveCoach {
     this.reconnecting = true;
     const old = this.ws;
     try {
-      await this._socket(this.resumeHandle);
+      try { await this._socket(this.resumeHandle); }
+      catch {
+        // the pass was refused: ask our server for a fresh one, once
+        this.pass = { ...this.pass, token: (await this._pass()).token };
+        await this._socket(this.resumeHandle);
+      }
       try { old.close(); } catch {}
       if (this.vad) this.vad.on = false;
       if (this.inTake) this._send({ realtimeInput: { activityStart: {} } });   // keep listening to the take
@@ -389,16 +431,14 @@ export class LiveCoach {
     if (this.state === 'off' && !this._closers.length) return;
     const was = this.pass, seconds = this.startedAt ? (performance.now() - this.startedAt) / 1000 : 0;
     this.state = 'off';
+    this._run = (this._run || 0) + 1;          // a start still connecting will see this and give up
     this._hush?.();
-    this._timers.forEach(id => { clearTimeout(id); clearInterval(id); });
-    this._timers = [];
-    this.media?.getTracks().forEach(t => t.stop());
-    this.media = null;
-    for (const close of this._closers.splice(0)) close();
-    this.ws = null; this.dc = null; this.pc = null; this.inTake = false;
+    this._release();
+    this.ws = null; this.dc = null; this.pc = null; this.inTake = false; this.startedAt = null;
     this.onState({ state: 'off', reason, sending: { voice: false, camera: false } });
     if (was && seconds > 1) {
-      this.fetch('/api/voice/usage', { method: 'POST', headers: { 'content-type': 'application/json', 'x-vera': '1' },
+      // keepalive: still delivered when the tab is closing
+      this.fetch('/api/voice/usage', { method: 'POST', keepalive: true, headers: { 'content-type': 'application/json', 'x-vera': '1' },
         body: JSON.stringify({ provider: was.provider, model: was.model, seconds }) }).catch(() => {});
     }
   }

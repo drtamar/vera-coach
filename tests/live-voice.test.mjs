@@ -44,7 +44,12 @@ function fakeFetch(answer) {
   const c = f.calls[0];
   t('gemini pass: from /v1beta/auth_tokens with the key in its header', c.url === 'https://generativelanguage.googleapis.com/v1beta/auth_tokens' && c.init.headers['x-goog-api-key'] === 'gk');
   t('gemini pass: single use, locked to the live model and to audio', c.body.uses === 1 && c.body.liveConnectConstraints.model === 'models/gemini-3.8-live' && c.body.liveConnectConstraints.config.responseModalities[0] === 'AUDIO');
-  t('gemini pass: a minute to start, ten to talk', c.body.newSessionExpireTime === new Date(1_700_000_060_000).toISOString() && c.body.expireTime === new Date(1_700_000_600_000).toISOString());
+  t('gemini pass: a minute to start, then it lasts the whole session (Gemini resumes on it every ~10 minutes)',
+    c.body.newSessionExpireTime === new Date(1_700_000_060_000).toISOString() && c.body.expireTime === new Date(1_700_000_000_000 + 22 * 60_000).toISOString(), c.body.expireTime);
+  t('gemini pass: allows session resumption', JSON.stringify(c.body.liveConnectConstraints.config.sessionResumption) === '{}');
+  const long = fakeFetch({ body: { name: 'x' } });
+  await mintVoicePass({ choice: g, instructions: 'I', fetchImpl: long.fetchImpl, now: 0, maxMinutes: 500 });
+  t('gemini pass: never longer than an hour', long.calls[0].body.expireTime === new Date(3600_000).toISOString());
   t('gemini pass: the browser gets the pass, never the key', p.token === 'auth_tokens/abc' && !JSON.stringify(p).includes('gk'));
 }
 {
@@ -160,6 +165,63 @@ const review = describeTake({ wpm: 171, filler_density: 0.02, duration_s: 41, cu
   const errors = []; failing.c.onError = e => errors.push(e.message);
   await failing.c._resume();
   t('gemini: if resuming fails, the coach stops and says why', reason === 'closed' && /could not be resumed/.test(errors[0] || ''));
+}
+
+/* ---------- "off" while still connecting must win ---------- */
+{
+  const realNav = globalThis.navigator;
+  const tracks = [];
+  const fakeTrack = () => { const tr = { stopped: false, stop() { tr.stopped = true; } }; tracks.push(tr); return tr; };
+  let gum = 0;
+  const setDevices = (impl) => Object.defineProperty(globalThis, 'navigator', { value: { mediaDevices: { getUserMedia: impl } }, configurable: true });
+
+  // pressed during the pass request: no device is ever opened
+  let releasePass;
+  setDevices(async () => { gum++; return { getTracks: () => [fakeTrack()], getAudioTracks: () => [], getVideoTracks: () => [] }; });
+  const c1 = new LiveCoach({ fetchImpl: () => new Promise(r => { releasePass = () => r(new Response(JSON.stringify({ provider: 'gemini', sees: true, token: 't' }), { status: 200 })); }) });
+  const p1 = c1.start({ consent: true });
+  await new Promise(r => setTimeout(r, 5));
+  await c1.stop();
+  releasePass(); await p1;
+  t('off during connecting: the microphone and camera are never opened', gum === 0 && c1.state === 'off', `${gum} device requests, state ${c1.state}`);
+
+  // pressed while the browser is asking for the devices: they are given back the moment they arrive
+  let grant;
+  setDevices(() => new Promise(r => { grant = () => r({ getTracks: () => [fakeTrack(), fakeTrack()], getAudioTracks: () => [], getVideoTracks: () => [] }); }));
+  const c2 = new LiveCoach({ fetchImpl: async () => new Response(JSON.stringify({ provider: 'gemini', sees: true, token: 't' }), { status: 200 }) });
+  let connected = false; c2._websocket = async () => { connected = true; };
+  const p2 = c2.start({ consent: true });
+  await new Promise(r => setTimeout(r, 5));
+  await c2.stop();
+  grant(); await p2;
+  t('off during the permission prompt: the devices are released as soon as they arrive, nothing connects',
+    tracks.slice(-2).every(tr => tr.stopped) && !connected && c2.state === 'off');
+
+  // no camera: the coach still hears, and says so
+  const asked = [];
+  setDevices(async (c) => { asked.push(!!c.video); if (c.video) throw Object.assign(new Error('no camera'), { name: 'NotFoundError' });
+    return { getTracks: () => [fakeTrack()], getAudioTracks: () => [], getVideoTracks: () => [] }; });
+  const notes = [];
+  const c3 = new LiveCoach({ fetchImpl: async () => new Response(JSON.stringify({ provider: 'gemini', sees: true, token: 't', instructions: 'I' }), { status: 200 }),
+                             onError: e => notes.push(e.message) });
+  c3._websocket = async () => {}; c3._frames = () => { throw new Error('should not send pictures'); };
+  await c3.start({ consent: true });
+  t('no camera: retries with the microphone alone and carries on', asked.join() === 'true,false' && c3.state === 'live' && c3.pass.sees === false);
+  t('no camera: the coach is told it cannot see, and you are told too', /cannot see them/.test(c3.pass.instructions) && /can hear you, but not see you/.test(notes[0] || ''));
+  await c3.stop();
+  Object.defineProperty(globalThis, 'navigator', { value: realNav, configurable: true });
+}
+
+/* ---------- Gemini: a refused pass on resume gets one fresh pass ---------- */
+{
+  const { c, sent } = coachWith('gemini');
+  c.resumeHandle = 'h-9'; c.pass.token = 'old';
+  const tokens = [];
+  c._socket = async () => { tokens.push(c.pass.token); if (c.pass.token === 'old') throw new Error('refused'); c.ws = { readyState: 1, send: m => sent.push(JSON.parse(m)), close() {} }; };
+  c.fetch = async () => new Response(JSON.stringify({ token: 'fresh' }), { status: 200 });
+  c._consent = {};
+  await c._resume();
+  t('resume: a refused pass is replaced by a fresh one, once', tokens.join() === 'old,fresh' && c.state === 'live');
 }
 
 /* ---------- a cancelled take: back to conversation, no review ---------- */
